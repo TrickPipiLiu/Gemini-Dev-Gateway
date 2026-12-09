@@ -559,33 +559,39 @@ struct PopoverView: View {
                     .foregroundStyle(.tertiary)
                     .padding(.vertical, 8)
             } else {
-                let targetHeight: CGFloat = expandedEventID != nil
-                    ? 260
-                    : min(240, max(120, CGFloat(filteredEvents.count) * 40))
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(filteredEvents) { ev in
-                            EventRow(
-                                event: ev,
-                                l10n: l10n,
-                                isExpanded: expandedEventID == ev.id,
-                                isCopied: copiedID == ev.id,
-                                onToggleExpand: {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        expandedEventID = (expandedEventID == ev.id) ? nil : ev.id
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(filteredEvents) { ev in
+                                EventRow(
+                                    event: ev,
+                                    l10n: l10n,
+                                    isExpanded: expandedEventID == ev.id,
+                                    isCopied: copiedID == ev.id,
+                                    onToggleExpand: {
+                                        let nextID = (expandedEventID == ev.id) ? nil : ev.id
+                                        expandedEventID = nextID
+                                        if let target = nextID {
+                                            DispatchQueue.main.async {
+                                                proxy.scrollTo(target, anchor: .center)
+                                            }
+                                        }
+                                    },
+                                    onCopy: {
+                                        copyEventSummary(ev)
+                                    },
+                                    onOpenSpillLog: { spillPath in
+                                        NSWorkspace.shared.open(URL(fileURLWithPath: spillPath))
                                     }
-                                },
-                                onCopy: {
-                                    copyEventSummary(ev)
-                                },
-                                onOpenSpillLog: { spillPath in
-                                    NSWorkspace.shared.open(URL(fileURLWithPath: spillPath))
-                                }
-                            )
+                                )
+                                .id(ev.id)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(height: 220)
+                    .clipped()
                 }
-                .frame(height: targetHeight)
             }
         }
         .padding(10)
