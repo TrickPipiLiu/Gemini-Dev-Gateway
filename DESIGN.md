@@ -1,7 +1,7 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.3）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.4）
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
-- **版本**：`v1.3`（已同步 Phase 3 原生双语菜单栏应用、标准 macOS `.app`/`.dmg` 自包含分发与 v0.3.0 安全加固结果）
+- **版本**：`v1.4`（已同步 v0.4.0 零 YAML 工作区管理、沉浸式菜单栏 UI/UX 升级、后台任务实时日志抽屉与安全加固结果）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -298,9 +298,10 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 ```text
 Gemini-Dev-Gateway/
 ├── README.md                        # 开源安装、安全信任边界与验证说明
-├── DESIGN.md                        # 本架构设计文档（v1.3）
+├── DESIGN.md                        # 本架构设计文档（v1.4）
 ├── docs/
-│   └── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
+│   ├── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
+│   └── UI_OPTIMIZATION_PLAN.md      # v0.4.0 菜单栏应用 UI/UX 深度优化方案
 ├── go.mod
 ├── go.sum
 ├── run-probe.sh                     # 仅开发用：手动起停；launchd 已加载时拒绝启动
@@ -335,8 +336,9 @@ Gemini-Dev-Gateway/
 │   │   ├── logger.go                # 0600 权限 JSONL 审计日志、全字段脱敏、单调 Seq 与轮转
 │   │   └── logger_test.go
 │   ├── control/
-│   │   ├── server.go                # 仅 Unix Socket（0600）：/v1/status（含 version/exe_path/binary_sha256）、/v1/mode、/v1/bg/stop、/v1/kill-all
-│   │   └── server_test.go
+│   │   ├── server.go                # 仅 Unix Socket（0600）：/v1/status、/v1/mode、/v1/workspaces、/v1/bg/stop、/v1/bg/logs、/v1/kill-all
+│   │   ├── server_test.go
+│   │   └── workspaces_test.go       # 工作区安全边界校验、注释保留原子写回与 /v1/bg/logs 单测
 │   └── mcpserver/
 │       ├── server.go                # MCP Streamable HTTP 服务端、8 工具注册与注解
 │       └── server_test.go
@@ -362,6 +364,7 @@ Gemini-Dev-Gateway/
             ├── GDGMenuBarApp.swift
             ├── GatewayStore.swift
             ├── DaemonBootstrapper.swift
+            ├── MenuBarIconRenderer.swift
             ├── UnixSocketClient.swift
             └── L10n.swift
 ```
@@ -406,12 +409,14 @@ Gemini-Dev-Gateway/
 
 ---
 
-## 10. v0.3.0（Phase 3 + 安全加固）落地状态与实测结论
+## 10. v0.4.0（Phase 3 + 安全加固 + UI/UX 深度优化）落地状态与实测结论
 
 ### 10.1 已交付能力
 - **8 个正交 MCP 工具全部上线并经实测**：`gateway_status` / `dev_exec` / `dev_shell_safe` / `dev_git` / `dev_fs_edit` / `dev_bg` / `elevated_exec` / `elevated_git_remote`。
 - **安全边界全面加固**：`workspace_paths_only: true` 封堵读文件命令工作区外读取（并针对 `grep`/`rg` 豁免搜索模式位、越界时通过 `RecommendedTool: elevated_exec` 引导人工审批）；`CheckHardDenyScript` 补齐 `rm -rf -- /`、短参粘连路径与变量赋值拦截；`fs.go` 全面使用 `os.Lstat` 防符号链接与 5 MB 写入上限；`HTTPGuardDynamic` 恒定时间鉴权与 `MaxBytesReader`；`audit.Logger` 全字段敏感信息脱敏。
-- **Phase 3 原生 macOS 菜单栏伴侣端完整交付**：支持中英文双态切换（`中 | EN`）、空工作区首次引导卡片、原生 `SMAppService` 开机自启（含 `.requiresApproval` 系统设置跳转）、两步防误触 Kill Switch、独立后台任务停止、Hover 行内复制反馈与标准快捷键（`⌘R`/`⌘,`/`⌘Q`），以及标准 `.app`/`.dmg` 分层签名分发与 SHA-256 自动热切换升级。
+- **v0.4.0 原生 macOS 菜单栏伴侣端与 UDS 控制面扩展**：
+  - 仅在 `0600` UDS 暴露 `POST /v1/workspaces`（`yaml.v3` AST 保留注释原子写回 + 拒绝 `/`/`~`/系统目录/`hard_deny_paths`）与 `GET /v1/bg/logs`。
+  - 新增 18pt CoreGraphics 定制矢量单色模板图标（`MenuBarIconRenderer`）、语义氛围模式卡（`⌘1`/`⌘2`/`⌘3`）、零 YAML 原生目录选择与一键移除、手风琴审计流 + 拦截筛选、后台任务内联日志抽屉、只读 Gemini MCP 接入检测引导条、精简单行底栏 + 设置菜单与一键脱敏诊断报告。
 
 ### 10.2 Gemini for Mac 审批行为的实测结论
 第 9 节 Phase 0 遗留的三个问题已有确定性答案：

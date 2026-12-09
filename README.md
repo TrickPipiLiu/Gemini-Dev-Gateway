@@ -11,7 +11,8 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
   - Symlink-safe atomic file editing (`os.Lstat`, 5 MB write cap), constant-time Bearer token auth, HTTP/UDS `MaxBytesReader`, and automatic secret redaction in both command output and `audit.jsonl`.
 - **Native macOS Menu Bar App (`Gemini Dev Gateway.app`)**:
   - Self-contained `.app` bundle (embeds `GDGMenuBar`, `gdg` daemon, custom vector `AppIcon.icns`, and `policy.example.yaml`) distributed via a standard drag-to-Applications `.dmg`.
-  - Zero-terminal first-launch bootstrap, native `SMAppService` Launch at Login toggle, SHA-256 automatic daemon upgrade convergence, bilingual **中文 / EN** switcher, two-step Kill Switch, and live activity feed.
+  - Zero-terminal first-launch bootstrap, native `SMAppService` Launch at Login toggle, SHA-256 automatic daemon upgrade convergence, and custom 18pt CoreGraphics monochrome template menu bar icon with state badges.
+  - Zero-YAML workspace management (`+` native folder picker, reveal in Finder, hover remove) backed by comment-preserving atomic `policy.yaml` updates, semantic ambient Mode Card (`⌘1`/`⌘2`/`⌘3`), filterable (`All`/`Alerts`) Accordion activity feed, background job live tail logs drawer, read-only Gemini MCP config detection banner, bilingual **中文 / EN** switcher, two-step Kill Switch, and one-click sanitized diagnostics report.
 
 ## macOS Installation
 
@@ -22,7 +23,7 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 3. Launch **Gemini Dev Gateway** from `/Applications`. On first launch it automatically:
    - Initializes `~/.config/gdg/policy.yaml` from the bundled template if missing.
    - Registers and starts the embedded `gdg` daemon as a user `LaunchAgent` (`com.local.gdg`).
-4. Add your project directories under `workspaces:` in `~/.config/gdg/policy.yaml` (fail-closed by default).
+4. Add your trusted project directories via the menu bar `+` folder picker (or edit `workspaces:` in `~/.config/gdg/policy.yaml`; fail-closed by default).
 
 > **Gatekeeper note (unsigned / ad-hoc builds)**: If macOS blocks a downloaded unsigned DMG/app with a Gatekeeper warning, clear the quarantine attribute before opening:
 > ```bash
@@ -38,7 +39,7 @@ bash scripts/install-menubar.sh
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.3.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.4.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### Option 3: Headless CLI-Only LaunchAgent (No Menu Bar App)
@@ -86,7 +87,7 @@ Regenerate the vector macOS app icon (`AppIcon.icns` + `AppIcon.png`):
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-See [DESIGN.md](DESIGN.md) for the full architecture specification and [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log.
+See [DESIGN.md](DESIGN.md) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, and [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification.
 
 ## Uninstall
 

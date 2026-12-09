@@ -337,11 +337,6 @@ func validateSafeWorkspaceCandidate(canon string, pg *security.PathGuard) error 
 	}
 	for _, root := range forbiddenRoots {
 		if canon == root || strings.HasPrefix(canon, root+"/") {
-			// Allow /private/var/folders (macOS temp dirs used in tests) only when explicitly inside t.TempDir,
-			// but block /var and /private/var directly and all other system directories.
-			if (root == "/var" || root == "/private/var") && strings.HasPrefix(canon, "/private/var/folders/") {
-				continue
-			}
 			return fmt.Errorf("refusing to add system directory %q as workspace", canon)
 		}
 	}
