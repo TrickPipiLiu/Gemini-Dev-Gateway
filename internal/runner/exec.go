@@ -1,0 +1,219 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/local/gemini-dev-gateway/internal/config"
+	"github.com/local/gemini-dev-gateway/internal/security"
+)
+
+type ExecResult struct {
+	TraceID    string `json:"trace_id"`
+	ExitCode   int    `json:"exit_code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	TimedOut   bool   `json:"timed_out,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	SpillLog   string `json:"spill_log,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+type Runner struct {
+	store    *config.Store
+	logsDir  string
+}
+
+func NewRunner(store *config.Store, stateDir string) (*Runner, error) {
+	logsDir := filepath.Join(stateDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create logs dir %s: %w", logsDir, err)
+	}
+	return &Runner{
+		store:   store,
+		logsDir: logsDir,
+	}, nil
+}
+
+// RunBinary executes a binary directly via execve (no shell) with PGID isolation.
+func (r *Runner) RunBinary(ctx context.Context, bin string, args []string, cwd string, timeoutSec int) ExecResult {
+	return r.run(ctx, bin, args, cwd, timeoutSec)
+}
+
+// RunShell executes a shell command via /bin/bash -c (used only for Lane B elevated_exec after AST checks).
+func (r *Runner) RunShell(ctx context.Context, command, cwd string, timeoutSec int) ExecResult {
+	return r.run(ctx, "/bin/bash", []string{"-c", command}, cwd, timeoutSec)
+}
+
+func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string, timeoutSec int) ExecResult {
+	p := r.store.Get()
+	traceID := newTraceID()
+	start := time.Now()
+
+	if timeoutSec <= 0 {
+		timeoutSec = p.Limits.DefaultTimeoutSec
+	}
+	if timeoutSec > p.Limits.MaxTimeoutSec {
+		timeoutSec = p.Limits.MaxTimeoutSec
+	}
+
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = cwd
+	cmd.Env = buildEnv(p)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return ExecResult{
+			TraceID:    traceID,
+			ExitCode:   -1,
+			Stderr:     err.Error(),
+			DurationMS: time.Since(start).Milliseconds(),
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+
+	var waitErr error
+	timedOut := false
+	select {
+	case waitErr = <-done:
+	case <-execCtx.Done():
+		timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
+		terminateProcessGroup(cmd.Process.Pid)
+		waitErr = <-done
+	}
+
+	exitCode := 0
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = -1
+		}
+	}
+
+	rawOut := security.RedactSecrets(stdoutBuf.String())
+	rawErr := security.RedactSecrets(stderrBuf.String())
+
+	outText, outTrunc := truncateHeadTail(rawOut, p.Limits.MaxInlineOutputBytes, p.Limits.HeadBytes, p.Limits.TailBytes)
+	errText, errTrunc := truncateHeadTail(rawErr, p.Limits.MaxInlineOutputBytes, p.Limits.HeadBytes, p.Limits.TailBytes)
+
+	truncated := outTrunc || errTrunc
+	var spillPath string
+	if truncated {
+		spillPath = r.writeSpillLog(traceID, rawOut, rawErr)
+	}
+
+	return ExecResult{
+		TraceID:    traceID,
+		ExitCode:   exitCode,
+		Stdout:     outText,
+		Stderr:     errText,
+		TimedOut:   timedOut,
+		Truncated:  truncated,
+		SpillLog:   spillPath,
+		DurationMS: time.Since(start).Milliseconds(),
+	}
+}
+
+func terminateProcessGroup(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	time.Sleep(3 * time.Second)
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+func buildEnv(p *config.Policy) []string {
+	envMap := make(map[string]string)
+	for _, key := range p.EnvPassthrough {
+		if val, ok := os.LookupEnv(key); ok {
+			envMap[key] = val
+		}
+	}
+	for k, v := range p.EnvStatic {
+		envMap[k] = v
+	}
+
+	// Synthesize PATH with extra_paths prepended so launchd daemons find Homebrew/dotnet/pnpm tools.
+	var pathParts []string
+	seen := make(map[string]struct{})
+	for _, ep := range p.ExtraPaths {
+		expanded := config.ExpandHome(strings.TrimSpace(ep))
+		if expanded == "" {
+			continue
+		}
+		if _, ok := seen[expanded]; !ok {
+			seen[expanded] = struct{}{}
+			pathParts = append(pathParts, expanded)
+		}
+	}
+	if existing := envMap["PATH"]; existing != "" {
+		for _, part := range strings.Split(existing, string(os.PathListSeparator)) {
+			if part == "" {
+				continue
+			}
+			if _, ok := seen[part]; !ok {
+				seen[part] = struct{}{}
+				pathParts = append(pathParts, part)
+			}
+		}
+	}
+	if len(pathParts) > 0 {
+		envMap["PATH"] = strings.Join(pathParts, string(os.PathListSeparator))
+	}
+
+	env := make([]string, 0, len(envMap))
+	for k, v := range envMap {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+func truncateHeadTail(s string, maxBytes, headBytes, tailBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	if headBytes+tailBytes >= len(s) {
+		return s, false
+	}
+	omitted := len(s) - headBytes - tailBytes
+	return s[:headBytes] + fmt.Sprintf("\n... [truncated %d bytes; full output saved to spill_log] ...\n", omitted) + s[len(s)-tailBytes:], true
+}
+
+func (r *Runner) writeSpillLog(traceID, stdout, stderr string) string {
+	path := filepath.Join(r.logsDir, traceID+".log")
+	content := "=== STDOUT ===\n" + stdout + "\n=== STDERR ===\n" + stderr + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return ""
+	}
+	return path
+}
+
+func newTraceID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), hex.EncodeToString(b[:]))
+}

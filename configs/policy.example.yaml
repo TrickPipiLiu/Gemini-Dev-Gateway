@@ -1,0 +1,118 @@
+# Gemini Dev Gateway (GDG) Policy Configuration Example
+# Copy to ~/.config/gdg/policy.yaml and add your local project directories under `workspaces`.
+# Security model is Fail-Closed: empty `workspaces` or empty binary rules are denied by default.
+
+version: 1
+mode: AUTO_DEV # AUTO_DEV | REVIEW_ALL | READ_ONLY
+
+server:
+  listen: "127.0.0.1:8770"
+  auth_token_env: "GDG_AUTH_TOKEN" # Optional: if set in env, requires Authorization: Bearer <token>
+
+# Add your local development directories here (supports ~ expansion).
+# Leave empty if you want all commands blocked until explicitly configured.
+workspaces:
+  # - ~/Projects
+  # - ~/Work
+
+hard_deny_paths:
+  - ~/.ssh/**
+  - ~/.aws/**
+  - ~/.kube/**
+  - ~/Library/Keychains/**
+  - "**/.env"
+  - "**/.env.*"
+  - "**/*.pem"
+  - "**/*.key"
+  - "**/*id_rsa*"
+  - "**/*id_ed25519*"
+
+# Prepended to PATH so launchd daemons can locate Homebrew and language toolchains.
+extra_paths:
+  - /opt/homebrew/bin
+  - /usr/local/bin
+  - ~/.dotnet
+  - ~/.local/bin
+
+env_passthrough:
+  - PATH
+  - HOME
+  - USER
+  - SHELL
+  - LANG
+  - LC_ALL
+  - TMPDIR
+  - SSH_AUTH_SOCK
+  - DOTNET_ROOT
+  - DOTNET_CLI_TELEMETRY_OPTOUT
+  - NUGET_PACKAGES
+  - NVM_DIR
+  - PNPM_HOME
+  - DEVELOPER_DIR
+
+env_static:
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_SSH_COMMAND: "ssh -o BatchMode=yes"
+
+binaries:
+  auto_allow:
+    dotnet:
+      subcommands: ["restore", "build", "test", "format", "tool", "list", "nuget"]
+    swift:
+      subcommands: ["build", "test", "package"]
+    xcodebuild:
+      allow_all_subcommands: true
+      deny_flags: ["-exportArchive"]
+    go:
+      subcommands: ["build", "test", "vet", "fmt", "mod", "get", "list", "version", "env"]
+    pnpm:
+      leading_value_flags: ["--filter", "-F", "--dir", "-C"]
+      subcommands: ["install", "build", "test", "lint", "typecheck", "list"]
+      allowed_scripts: ["build", "test", "lint", "typecheck", "dev"]
+    npm:
+      subcommands: ["ci", "install", "test", "ls"]
+      allowed_scripts: ["build", "test", "lint", "typecheck", "dev"]
+    docker:
+      leading_value_flags: ["--context", "-c"]
+      subcommands: ["ps", "logs", "inspect", "images", "stats", "version", "info"]
+    rg:
+      allow_all_subcommands: true
+    fd:
+      allow_all_subcommands: true
+      deny_flags: ["-x", "--exec", "-X", "--exec-batch"]
+    jq:
+      allow_all_subcommands: true
+    ls:
+      allow_all_subcommands: true
+    cat:
+      allow_all_subcommands: true
+    head:
+      allow_all_subcommands: true
+    tail:
+      allow_all_subcommands: true
+    wc:
+      allow_all_subcommands: true
+    which:
+      allow_all_subcommands: true
+    curl:
+      allow_all_subcommands: true
+      allow_hosts: ["localhost", "127.0.0.1", "::1"]
+      deny_flags: ["-L", "--location", "-d", "--data", "--data-raw", "--data-binary", "-F", "--form", "-T", "--upload-file"]
+
+git:
+  auto_allow: ["status", "diff", "log", "show", "add", "commit", "fetch", "pull", "branch", "checkout", "switch", "stash"]
+  escalate: ["push", "reset", "rebase", "clean", "tag", "cherry-pick"]
+  deny_flags: ["-c", "-C", "--config-env", "--upload-pack", "--receive-pack"]
+
+limits:
+  max_inline_output_bytes: 16384
+  head_bytes: 4096
+  tail_bytes: 12288
+  default_timeout_sec: 120
+  max_timeout_sec: 600
+  max_bg_jobs: 5
+  max_bg_log_bytes: 1048576
+  bg_idle_ttl_min: 120
+  audit_max_size_mb: 20
+  audit_max_backups: 5
+  spill_log_ttl_hours: 24

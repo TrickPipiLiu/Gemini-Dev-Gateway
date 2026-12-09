@@ -1,0 +1,281 @@
+package mcpserver_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+
+	"github.com/local/gemini-dev-gateway/internal/audit"
+	"github.com/local/gemini-dev-gateway/internal/config"
+	"github.com/local/gemini-dev-gateway/internal/mcpserver"
+	"github.com/local/gemini-dev-gateway/internal/policy"
+	"github.com/local/gemini-dev-gateway/internal/runner"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func setupMCPClient(t *testing.T, ws string) (*mcp.ClientSession, func()) {
+	t.Helper()
+	stateDir := t.TempDir()
+	yamlStr := `
+version: 1
+mode: AUTO_DEV
+workspaces:
+  - ` + ws + `
+env_passthrough:
+  - PATH
+  - HOME
+binaries:
+  auto_allow:
+    echo:
+      allow_all_subcommands: true
+    head:
+      allow_all_subcommands: true
+    sleep:
+      allow_all_subcommands: true
+git:
+  auto_allow: ["status", "diff", "log"]
+  escalate: ["push", "reset"]
+  deny_flags: ["-c", "-C"]
+`
+	p, err := config.Parse([]byte(yamlStr))
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
+	}
+	store := config.NewStaticStore(p)
+	eval := policy.NewEvaluator(store)
+	run, err := runner.NewRunner(store, stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg := runner.NewBGManager(store)
+	aud, err := audit.NewLogger(stateDir, 5, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := mcpserver.New(store, eval, run, bg, aud)
+	t1, t2 := mcp.NewInMemoryTransports()
+
+	ctx := context.Background()
+	srvSession, err := srv.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	cliSession, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+
+	cleanup := func() {
+		_ = cliSession.Close()
+		_ = srvSession.Close()
+		bg.ShutdownAll()
+	}
+	return cliSession, cleanup
+}
+
+func callJSONTool(t *testing.T, session *mcp.ClientSession, name string, args map[string]any, out any) {
+	t.Helper()
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      name,
+		Arguments: args,
+	})
+	if err != nil {
+		t.Fatalf("CallTool(%s) error: %v", name, err)
+	}
+	if res.IsError {
+		t.Fatalf("CallTool(%s) returned IsError=true: %+v", name, res.Content)
+	}
+	if len(res.Content) == 0 {
+		t.Fatalf("CallTool(%s) returned empty content", name)
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("CallTool(%s) expected TextContent, got %T", name, res.Content[0])
+	}
+	if err := json.Unmarshal([]byte(tc.Text), out); err != nil {
+		t.Fatalf("unmarshal %s output (%s): %v", name, tc.Text, err)
+	}
+}
+
+func TestMCPToolCatalogAndAnnotations(t *testing.T) {
+	ws := t.TempDir()
+	session, cleanup := setupMCPClient(t, ws)
+	defer cleanup()
+
+	listRes, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+
+	expectedDestructive := map[string]bool{
+		"gateway_status":      false,
+		"dev_exec":            false,
+		"dev_shell_safe":      false,
+		"dev_git":             false,
+		"dev_fs_edit":         false,
+		"dev_bg":              false,
+		"elevated_exec":       true,
+		"elevated_git_remote": true,
+	}
+
+	if len(listRes.Tools) != len(expectedDestructive) {
+		t.Fatalf("expected %d tools, got %d", len(expectedDestructive), len(listRes.Tools))
+	}
+
+	for _, tool := range listRes.Tools {
+		wantDestructive, ok := expectedDestructive[tool.Name]
+		if !ok {
+			t.Errorf("unexpected tool registered: %s", tool.Name)
+			continue
+		}
+		if tool.Annotations == nil || tool.Annotations.DestructiveHint == nil {
+			t.Errorf("tool %s missing DestructiveHint annotation", tool.Name)
+			continue
+		}
+		if *tool.Annotations.DestructiveHint != wantDestructive {
+			t.Errorf("tool %s DestructiveHint=%v, want %v", tool.Name, *tool.Annotations.DestructiveHint, wantDestructive)
+		}
+		if tool.Name == "gateway_status" && !tool.Annotations.ReadOnlyHint {
+			t.Errorf("gateway_status must declare ReadOnlyHint=true")
+		}
+	}
+}
+
+func TestMCPDualLaneRoundTrip(t *testing.T) {
+	ws := t.TempDir()
+	session, cleanup := setupMCPClient(t, ws)
+	defer cleanup()
+
+	// 1. dev_exec allowlisted command
+	var execResp mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_exec", map[string]any{
+		"bin":  "echo",
+		"args": []string{"hello-gdg"},
+		"cwd":  ws,
+	}, &execResp)
+	if execResp.Decision != policy.DecisionAllow || execResp.Result == nil || execResp.Result.ExitCode != 0 {
+		t.Fatalf("expected AUTO_ALLOW exit 0, got %+v", execResp)
+	}
+
+	// 2. dev_exec non-allowlisted command -> ESCALATION_REQUIRED
+	var escResp mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_exec", map[string]any{
+		"bin":  "rm",
+		"args": []string{"-rf", "tmp"},
+		"cwd":  ws,
+	}, &escResp)
+	if escResp.Decision != policy.DecisionEscalate || escResp.RecommendedTool != "elevated_exec" {
+		t.Fatalf("expected ESCALATION_REQUIRED -> elevated_exec, got %+v", escResp)
+	}
+
+	// 3. dev_shell_safe pipeline vs command substitution
+	var shAllow mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_shell_safe", map[string]any{
+		"script": "echo pipe-ok | head -n 1",
+		"cwd":    ws,
+	}, &shAllow)
+	if shAllow.Decision != policy.DecisionAllow || shAllow.Result == nil || shAllow.Result.ExitCode != 0 {
+		t.Fatalf("expected dev_shell_safe AUTO_ALLOW, got %+v", shAllow)
+	}
+
+	var shBlock mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_shell_safe", map[string]any{
+		"script": "echo $(id)",
+		"cwd":    ws,
+	}, &shBlock)
+	if shBlock.Decision != policy.DecisionEscalate {
+		t.Fatalf("expected dev_shell_safe CmdSubst escalated, got %+v", shBlock)
+	}
+
+	// 4. dev_fs_edit write -> patch -> read & .env HARD_DENY
+	filePath := filepath.Join(ws, "demo.txt")
+	var fsResp mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_fs_edit", map[string]any{
+		"op":      "write",
+		"path":    filePath,
+		"content": "hello world",
+	}, &fsResp)
+	if fsResp.Decision != policy.DecisionAllow {
+		t.Fatalf("expected write AUTO_ALLOW, got %+v", fsResp)
+	}
+
+	callJSONTool(t, session, "dev_fs_edit", map[string]any{
+		"op":       "patch",
+		"path":     filePath,
+		"old_text": "world",
+		"new_text": "gdg",
+	}, &fsResp)
+	if fsResp.Decision != policy.DecisionAllow {
+		t.Fatalf("expected patch AUTO_ALLOW, got %+v", fsResp)
+	}
+
+	callJSONTool(t, session, "dev_fs_edit", map[string]any{
+		"op":   "read",
+		"path": filePath,
+	}, &fsResp)
+	if fsResp.FS == nil || fsResp.FS.Content != "hello gdg" {
+		t.Fatalf("expected 'hello gdg', got %+v", fsResp)
+	}
+
+	var envDeny mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_fs_edit", map[string]any{
+		"op":   "read",
+		"path": filepath.Join(ws, ".env"),
+	}, &envDeny)
+	if envDeny.Decision != policy.DecisionDeny {
+		t.Fatalf("expected .env HARD_DENY, got %+v", envDeny)
+	}
+
+	// 5. dev_bg start -> list -> stop
+	var bgStart mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_bg", map[string]any{
+		"action": "start",
+		"bin":    "sleep",
+		"args":   []string{"30"},
+		"cwd":    ws,
+	}, &bgStart)
+	if bgStart.Decision != policy.DecisionAllow || bgStart.BGJob == nil || !bgStart.BGJob.Running {
+		t.Fatalf("expected dev_bg start running, got %+v", bgStart)
+	}
+
+	var bgStop mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_bg", map[string]any{
+		"action": "stop",
+		"job_id": bgStart.BGJob.JobID,
+	}, &bgStop)
+	if bgStop.BGJob == nil || bgStop.BGJob.Running {
+		t.Fatalf("expected dev_bg stopped, got %+v", bgStop)
+	}
+
+	// 6. elevated_exec allows workspace command and hard-denies sudo
+	var elevOK mcpserver.ToolResponse
+	callJSONTool(t, session, "elevated_exec", map[string]any{
+		"command": "echo elevated-ok",
+		"cwd":     ws,
+		"reason":  "unit test",
+	}, &elevOK)
+	if elevOK.Decision != policy.DecisionAllow || elevOK.Result == nil || elevOK.Result.ExitCode != 0 {
+		t.Fatalf("expected elevated_exec allow, got %+v", elevOK)
+	}
+
+	var elevDeny mcpserver.ToolResponse
+	callJSONTool(t, session, "elevated_exec", map[string]any{
+		"command": "sudo ls",
+		"cwd":     ws,
+		"reason":  "unit test",
+	}, &elevDeny)
+	if elevDeny.Decision != policy.DecisionDeny {
+		t.Fatalf("expected sudo HARD_DENY in elevated_exec, got %+v", elevDeny)
+	}
+
+	// 7. gateway_status reflects recent blocked/escalated events
+	var status mcpserver.GatewayStatusOutput
+	callJSONTool(t, session, "gateway_status", map[string]any{}, &status)
+	if status.Mode != config.ModeAutoDev || len(status.RecentBlocked) == 0 {
+		t.Fatalf("expected AUTO_DEV with recorded blocked events, got %+v", status)
+	}
+}

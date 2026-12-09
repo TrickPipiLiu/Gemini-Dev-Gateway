@@ -1,0 +1,11 @@
+bin/
+.logs/
+.DS_Store
+*.log
+*.local.yaml
+policy.yaml
+
+# Swift Package Manager build artifacts
+.build/
+.swiftpm/
+*.dSYM/

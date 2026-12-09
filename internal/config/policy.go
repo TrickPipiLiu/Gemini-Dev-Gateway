@@ -1,0 +1,330 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+	"gopkg.in/yaml.v3"
+)
+
+type Mode string
+
+const (
+	ModeAutoDev   Mode = "AUTO_DEV"
+	ModeReviewAll Mode = "REVIEW_ALL"
+	ModeReadOnly  Mode = "READ_ONLY"
+)
+
+type Policy struct {
+	Version              int               `yaml:"version"`
+	Mode                 Mode              `yaml:"mode"`
+	Server               ServerConfig      `yaml:"server"`
+	Workspaces           []string          `yaml:"workspaces"`
+	HardDenyPaths        []string          `yaml:"hard_deny_paths"`
+	ExtraPaths           []string          `yaml:"extra_paths"`
+	EnvPassthrough       []string          `yaml:"env_passthrough"`
+	EnvStatic            map[string]string `yaml:"env_static"`
+	Binaries             BinariesConfig    `yaml:"binaries"`
+	Git                  GitConfig         `yaml:"git"`
+	Limits               LimitsConfig      `yaml:"limits"`
+	TrustedRepoOverrides []string          `yaml:"trusted_repo_overrides"`
+}
+
+type ServerConfig struct {
+	Listen       string `yaml:"listen"`
+	AuthTokenEnv string `yaml:"auth_token_env"`
+}
+
+type BinariesConfig struct {
+	AutoAllow map[string]BinaryRule `yaml:"auto_allow"`
+}
+
+type BinaryRule struct {
+	AllowAllSubcommands bool     `yaml:"allow_all_subcommands"`
+	LeadingValueFlags   []string `yaml:"leading_value_flags"`
+	Subcommands         []string `yaml:"subcommands"`
+	AllowedScripts      []string `yaml:"allowed_scripts"`
+	AllowHosts          []string `yaml:"allow_hosts"`
+	DenyFlags           []string `yaml:"deny_flags"`
+}
+
+type GitConfig struct {
+	AutoAllow []string `yaml:"auto_allow"`
+	Escalate  []string `yaml:"escalate"`
+	DenyFlags []string `yaml:"deny_flags"`
+}
+
+type LimitsConfig struct {
+	MaxInlineOutputBytes int `yaml:"max_inline_output_bytes"`
+	HeadBytes            int `yaml:"head_bytes"`
+	TailBytes            int `yaml:"tail_bytes"`
+	DefaultTimeoutSec    int `yaml:"default_timeout_sec"`
+	MaxTimeoutSec        int `yaml:"max_timeout_sec"`
+	MaxBGJobs            int `yaml:"max_bg_jobs"`
+	MaxBGLogBytes        int `yaml:"max_bg_log_bytes"`
+	BGIdleTTLMin         int `yaml:"bg_idle_ttl_min"`
+	AuditMaxSizeMB       int `yaml:"audit_max_size_mb"`
+	AuditMaxBackups      int `yaml:"audit_max_backups"`
+	SpillLogTTLHours     int `yaml:"spill_log_ttl_hours"`
+}
+
+// ExpandHome expands a leading ~ or ~/ using the current user's home directory.
+func ExpandHome(p string) string {
+	if p == "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
+
+// DefaultConfigPath returns ~/.config/gdg/policy.yaml.
+func DefaultConfigPath() string {
+	return ExpandHome("~/.config/gdg/policy.yaml")
+}
+
+// DefaultStateDir returns ~/.local/state/gdg.
+func DefaultStateDir() string {
+	return ExpandHome("~/.local/state/gdg")
+}
+
+// DefaultControlSockPath returns ~/.local/run/gdg.sock.
+func DefaultControlSockPath() string {
+	return ExpandHome("~/.local/run/gdg.sock")
+}
+
+// Load reads, normalizes, and validates a Policy YAML file.
+func Load(path string) (*Policy, error) {
+	data, err := os.ReadFile(ExpandHome(path))
+	if err != nil {
+		return nil, fmt.Errorf("read policy %s: %w", path, err)
+	}
+	return Parse(data)
+}
+
+// Parse unmarshals and validates YAML policy bytes.
+func Parse(data []byte) (*Policy, error) {
+	var p Policy
+	if err := yaml.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("parse policy yaml: %w", err)
+	}
+	applyDefaults(&p)
+	if err := validate(&p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func applyDefaults(p *Policy) {
+	if p.Mode == "" {
+		p.Mode = ModeAutoDev
+	}
+	if p.Server.Listen == "" {
+		p.Server.Listen = "127.0.0.1:8770"
+	}
+	if p.Limits.MaxInlineOutputBytes <= 0 {
+		p.Limits.MaxInlineOutputBytes = 16384
+	}
+	if p.Limits.HeadBytes <= 0 {
+		p.Limits.HeadBytes = 4096
+	}
+	if p.Limits.TailBytes <= 0 {
+		p.Limits.TailBytes = 12288
+	}
+	if p.Limits.DefaultTimeoutSec <= 0 {
+		p.Limits.DefaultTimeoutSec = 120
+	}
+	if p.Limits.MaxTimeoutSec <= 0 {
+		p.Limits.MaxTimeoutSec = 600
+	}
+	if p.Limits.MaxBGJobs <= 0 {
+		p.Limits.MaxBGJobs = 5
+	}
+	if p.Limits.MaxBGLogBytes <= 0 {
+		p.Limits.MaxBGLogBytes = 1048576
+	}
+	if p.Limits.AuditMaxSizeMB <= 0 {
+		p.Limits.AuditMaxSizeMB = 20
+	}
+	if p.Limits.AuditMaxBackups <= 0 {
+		p.Limits.AuditMaxBackups = 5
+	}
+	if p.Limits.SpillLogTTLHours <= 0 {
+		p.Limits.SpillLogTTLHours = 24
+	}
+	// Always ensure baseline kernel hard-deny paths are present even if omitted in YAML.
+	baselineDeny := []string{
+		"~/.ssh/**",
+		"~/.aws/**",
+		"~/.kube/**",
+		"~/Library/Keychains/**",
+		"**/.env",
+		"**/.env.*",
+		"**/*.pem",
+		"**/*.key",
+		"**/*id_rsa*",
+		"**/*id_ed25519*",
+	}
+	seen := make(map[string]struct{}, len(p.HardDenyPaths))
+	for _, d := range p.HardDenyPaths {
+		seen[d] = struct{}{}
+	}
+	for _, d := range baselineDeny {
+		if _, ok := seen[d]; !ok {
+			p.HardDenyPaths = append(p.HardDenyPaths, d)
+		}
+	}
+	if p.EnvStatic == nil {
+		p.EnvStatic = map[string]string{}
+	}
+	if _, ok := p.EnvStatic["GIT_TERMINAL_PROMPT"]; !ok {
+		p.EnvStatic["GIT_TERMINAL_PROMPT"] = "0"
+	}
+	if _, ok := p.EnvStatic["GIT_SSH_COMMAND"]; !ok {
+		p.EnvStatic["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
+	}
+}
+
+func validate(p *Policy) error {
+	switch p.Mode {
+	case ModeAutoDev, ModeReviewAll, ModeReadOnly:
+	default:
+		return fmt.Errorf("invalid policy mode %q (expected AUTO_DEV, REVIEW_ALL, or READ_ONLY)", p.Mode)
+	}
+	if !strings.HasPrefix(p.Server.Listen, "127.0.0.1:") && !strings.HasPrefix(p.Server.Listen, "localhost:") {
+		return fmt.Errorf("refusing non-loopback listen address %q", p.Server.Listen)
+	}
+	if p.Limits.HeadBytes+p.Limits.TailBytes > p.Limits.MaxInlineOutputBytes {
+		p.Limits.MaxInlineOutputBytes = p.Limits.HeadBytes + p.Limits.TailBytes
+	}
+	// Fail-Closed validation on binary rules: must declare allow_all_subcommands or non-empty subcommands/allowed_scripts.
+	for bin, rule := range p.Binaries.AutoAllow {
+		if !rule.AllowAllSubcommands && len(rule.Subcommands) == 0 && len(rule.AllowedScripts) == 0 {
+			return fmt.Errorf("binary rule %q is empty (fail-closed: set allow_all_subcommands: true or list subcommands)", bin)
+		}
+	}
+	return nil
+}
+
+// Store holds the active Policy atomically and supports fsnotify hot-reload.
+type Store struct {
+	path    string
+	current atomic.Pointer[Policy]
+}
+
+func NewStore(path string) (*Store, error) {
+	expanded := ExpandHome(path)
+	p, err := Load(expanded)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{path: expanded}
+	s.current.Store(p)
+	return s, nil
+}
+
+// NewStaticStore creates an in-memory Store (useful for tests).
+func NewStaticStore(p *Policy) *Store {
+	s := &Store{}
+	s.current.Store(p)
+	return s
+}
+
+func (s *Store) Get() *Policy {
+	return s.current.Load()
+}
+
+func (s *Store) Path() string {
+	return s.path
+}
+
+// SetMode atomically updates the active runtime mode in memory.
+func (s *Store) SetMode(mode Mode) error {
+	switch mode {
+	case ModeAutoDev, ModeReviewAll, ModeReadOnly:
+	default:
+		return fmt.Errorf("invalid mode %q (expected AUTO_DEV, REVIEW_ALL, or READ_ONLY)", mode)
+	}
+	cur := s.current.Load()
+	if cur == nil {
+		return errors.New("no active policy loaded")
+	}
+	next := *cur
+	next.Mode = mode
+	s.current.Store(&next)
+	return nil
+}
+
+// Watch reloads the policy file on write/create/rename events with debounce.
+func (s *Store) Watch(done <-chan struct{}) error {
+	if s.path == "" {
+		return errors.New("cannot watch empty policy path")
+	}
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.path)
+	if err := watcher.Add(dir); err != nil {
+		_ = watcher.Close()
+		return err
+	}
+	base := filepath.Base(s.path)
+
+	go func() {
+		defer watcher.Close()
+		var debounce *time.Timer
+		reload := func() {
+			p, err := Load(s.path)
+			if err != nil {
+				log.Printf("[config] hot-reload failed (keeping previous policy): %v", err)
+				return
+			}
+			s.current.Store(p)
+			log.Printf("[config] hot-reloaded policy from %s (mode=%s, workspaces=%d)", s.path, p.Mode, len(p.Workspaces))
+		}
+		for {
+			select {
+			case <-done:
+				if debounce != nil {
+					debounce.Stop()
+				}
+				return
+			case ev, ok := <-watcher.Events:
+				if !ok {
+					return
+				}
+				if filepath.Base(ev.Name) != base {
+					continue
+				}
+				if ev.Has(fsnotify.Write) || ev.Has(fsnotify.Create) || ev.Has(fsnotify.Rename) {
+					if debounce != nil {
+						debounce.Stop()
+					}
+					debounce = time.AfterFunc(150*time.Millisecond, reload)
+				}
+			case err, ok := <-watcher.Errors:
+				if !ok {
+					return
+				}
+				log.Printf("[config] fsnotify error: %v", err)
+			}
+		}
+	}()
+	return nil
+}
