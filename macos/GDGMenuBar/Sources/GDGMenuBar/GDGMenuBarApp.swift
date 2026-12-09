@@ -21,7 +21,7 @@ struct GDGMenuBarApp: App {
         let l10n = L10n(lang: lang)
         MenuBarExtra {
             PopoverView(store: store, langRaw: $langRaw)
-                .frame(width: 376)
+                .frame(width: 392)
         } label: {
             Image(nsImage: MenuBarIconRenderer.icon(connected: store.connected, mode: store.mode))
                 .accessibilityLabel(l10n.accessibilityStatus(connected: store.connected, mode: store.mode))
@@ -462,7 +462,7 @@ struct PopoverView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .textSelection(.enabled)
                             }
-                            .frame(maxHeight: 110)
+                            .frame(height: 120)
 
                             HStack(spacing: 8) {
                                 Spacer()
@@ -559,6 +559,9 @@ struct PopoverView: View {
                     .foregroundStyle(.tertiary)
                     .padding(.vertical, 8)
             } else {
+                let targetHeight: CGFloat = expandedEventID != nil
+                    ? 260
+                    : min(240, max(120, CGFloat(filteredEvents.count) * 40))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(filteredEvents) { ev in
@@ -582,7 +585,7 @@ struct PopoverView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 205)
+                .frame(height: targetHeight)
             }
         }
         .padding(10)
