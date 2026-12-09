@@ -16,9 +16,17 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    var summary: String {
+        switch self {
+        case .autoDev: return "Allowlisted dev tools run silently; high-risk asks for approval."
+        case .reviewAll: return "All commands escalate to native human approval cards."
+        case .readOnly: return "Writes, background starts, and elevated commands are locked."
+        }
+    }
+
     var symbolName: String {
         switch self {
-        case .autoDev: return "shield.checkered"
+        case .autoDev: return "checkmark.shield"
         case .reviewAll: return "hand.raised.fill"
         case .readOnly: return "lock.shield.fill"
         }
@@ -34,6 +42,7 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
 }
 
 struct AuditEventDTO: Codable, Identifiable {
+    let seq: UInt64?
     let timestamp: String
     let trace_id: String?
     let tool: String
@@ -46,7 +55,10 @@ struct AuditEventDTO: Codable, Identifiable {
     let duration_ms: Int64?
 
     var id: String {
-        "\(timestamp)-\(tool)-\(command ?? "")-\(trace_id ?? "")"
+        if let seq = seq, seq > 0 {
+            return "seq-\(seq)"
+        }
+        return "\(timestamp)-\(tool)-\(command ?? "")-\(trace_id ?? "")"
     }
 }
 
@@ -62,6 +74,9 @@ struct BGJobDTO: Codable, Identifiable {
 }
 
 struct GatewayStatusDTO: Codable {
+    let version: String?
+    let exe_path: String?
+    let binary_sha256: String?
     let mode: GatewayMode
     let pid: Int
     let uptime_sec: Int64
@@ -76,28 +91,64 @@ struct GatewayStatusDTO: Codable {
 @MainActor
 final class GatewayStore: ObservableObject {
     @Published var connected: Bool = false
+    @Published var version: String = ""
+    @Published var exePath: String = ""
     @Published var mode: GatewayMode = .autoDev
     @Published var pid: Int = 0
     @Published var uptimeSec: Int64 = 0
     @Published var policyPath: String = NSString(string: "~/.config/gdg/policy.yaml").expandingTildeInPath
+    @Published var workspaces: [String] = []
     @Published var activeBGJobs: Int = 0
     @Published var bgJobs: [BGJobDTO] = []
     @Published var recentEvents: [AuditEventDTO] = []
     @Published var lastError: String?
+    @Published var isBootstrapping: Bool = false
+    @Published var loginItemEnabled: Bool = false
+    @Published var loginItemRequiresApproval: Bool = false
 
     private let client: UnixSocketClient
     private var timer: Timer?
+    private var isPopoverOpen: Bool = false
+    private var refreshTask: Task<Void, Never>?
+    private var stateVersion: UInt64 = 0
+    private var didAutoBootstrap: Bool = false
 
     init() {
         let sockPath = NSString(string: "~/.local/run/gdg.sock").expandingTildeInPath
         self.client = UnixSocketClient(socketPath: sockPath)
+        refreshLoginItemState()
         refresh()
-        startPolling()
+        rescheduleTimer()
     }
 
-    func startPolling() {
+    func setPopoverOpen(_ open: Bool) {
+        guard isPopoverOpen != open else { return }
+        isPopoverOpen = open
+        if open {
+            refreshLoginItemState()
+            refresh()
+        }
+        rescheduleTimer()
+    }
+
+    func refreshLoginItemState() {
+        switch DaemonBootstrapper.loginItemState() {
+        case .enabled:
+            loginItemEnabled = true
+            loginItemRequiresApproval = false
+        case .requiresApproval:
+            loginItemEnabled = false
+            loginItemRequiresApproval = true
+        case .disabled:
+            loginItemEnabled = false
+            loginItemRequiresApproval = false
+        }
+    }
+
+    private func rescheduleTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = isPopoverOpen ? 2.5 : 15.0
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refresh()
             }
@@ -105,34 +156,90 @@ final class GatewayStore: ObservableObject {
     }
 
     func refresh() {
+        refreshTask?.cancel()
+        let expectedVersion = stateVersion
         let client = self.client
-        Task.detached(priority: .utility) {
+
+        refreshTask = Task.detached(priority: .utility) {
             do {
                 let data = try client.request(method: "GET", path: "/v1/status")
                 let status = try JSONDecoder().decode(GatewayStatusDTO.self, from: data)
+                if Task.isCancelled { return }
                 await MainActor.run {
+                    // Discard stale poll if a mutation (setMode / killAll / stopJob) occurred in-flight.
+                    guard self.stateVersion == expectedVersion else { return }
                     self.connected = true
+                    self.version = status.version ?? ""
+                    self.exePath = status.exe_path ?? ""
                     self.mode = status.mode
                     self.pid = status.pid
                     self.uptimeSec = status.uptime_sec
                     if !status.policy_path.isEmpty {
                         self.policyPath = status.policy_path
                     }
+                    self.workspaces = status.workspaces
                     self.activeBGJobs = status.active_bg_jobs
-                    self.bgJobs = status.bg_jobs ?? []
+                    self.bgJobs = (status.bg_jobs ?? []).filter { $0.running }
                     self.recentEvents = (status.recent_events ?? []).reversed()
                     self.lastError = nil
+                    // Upgrade convergence: reload LaunchAgent if plist/exe path or binary SHA-256 differs.
+                    if !self.didAutoBootstrap && DaemonBootstrapper.needsDaemonReload(
+                        runningExePath: status.exe_path,
+                        runningSHA256: status.binary_sha256
+                    ) {
+                        self.didAutoBootstrap = true
+                        self.startGateway()
+                    }
+                }
+            } catch {
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    guard self.stateVersion == expectedVersion else { return }
+                    self.connected = false
+                    self.lastError = error.localizedDescription
+                    // Zero-terminal first-launch auto-bootstrap if daemon isn't running yet
+                    if !self.didAutoBootstrap && DaemonBootstrapper.resolveDaemonBinary() != nil {
+                        self.didAutoBootstrap = true
+                        self.startGateway()
+                    }
+                }
+            }
+        }
+    }
+
+    func startGateway() {
+        guard !isBootstrapping else { return }
+        isBootstrapping = true
+        lastError = nil
+        Task.detached(priority: .userInitiated) {
+            do {
+                try DaemonBootstrapper.ensureDaemonRunning()
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                await MainActor.run {
+                    self.isBootstrapping = false
+                    self.refresh()
                 }
             } catch {
                 await MainActor.run {
-                    self.connected = false
+                    self.isBootstrapping = false
                     self.lastError = error.localizedDescription
                 }
             }
         }
     }
 
+    func toggleLoginItem(_ enabled: Bool) {
+        do {
+            try DaemonBootstrapper.setLoginItem(enabled: enabled)
+            refreshLoginItemState()
+        } catch {
+            refreshLoginItemState()
+            lastError = error.localizedDescription
+        }
+    }
+
     func setMode(_ newMode: GatewayMode) {
+        stateVersion &+= 1
         let client = self.client
         Task.detached(priority: .userInitiated) {
             do {
@@ -151,13 +258,35 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    func stopJob(_ jobID: String) {
+        stateVersion &+= 1
+        let client = self.client
+        Task.detached(priority: .userInitiated) {
+            do {
+                let body = try JSONEncoder().encode(["job_id": jobID])
+                _ = try client.request(method: "POST", path: "/v1/bg/stop", body: body)
+                await MainActor.run {
+                    self.lastError = nil
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
     func killAllAndLock() {
+        stateVersion &+= 1
         let client = self.client
         Task.detached(priority: .userInitiated) {
             do {
                 _ = try client.request(method: "POST", path: "/v1/kill-all")
                 await MainActor.run {
                     self.mode = .readOnly
+                    self.activeBGJobs = 0
+                    self.bgJobs = []
                     self.lastError = nil
                     self.refresh()
                 }

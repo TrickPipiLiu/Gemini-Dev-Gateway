@@ -18,6 +18,41 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
+const maxCaptureBytes = 4 * 1024 * 1024 // 4 MB per stream hard memory cap (prevents OOM)
+
+// cappedBuffer caps in-memory capture per stream so runaway child output cannot OOM the daemon.
+type cappedBuffer struct {
+	buf      bytes.Buffer
+	maxBytes int
+	dropped  int64
+}
+
+func newCappedBuffer(maxBytes int) *cappedBuffer {
+	return &cappedBuffer{maxBytes: maxBytes}
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	rem := c.maxBytes - c.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = c.buf.Write(p)
+		} else {
+			_, _ = c.buf.Write(p[:rem])
+			c.dropped += int64(len(p) - rem)
+		}
+	} else {
+		c.dropped += int64(len(p))
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	if c.dropped > 0 {
+		return c.buf.String() + fmt.Sprintf("\n... [capture capped at %d bytes; %d additional bytes dropped] ...\n", c.maxBytes, c.dropped)
+	}
+	return c.buf.String()
+}
+
 type ExecResult struct {
 	TraceID    string `json:"trace_id"`
 	ExitCode   int    `json:"exit_code"`
@@ -39,10 +74,46 @@ func NewRunner(store *config.Store, stateDir string) (*Runner, error) {
 	if err := os.MkdirAll(logsDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create logs dir %s: %w", logsDir, err)
 	}
-	return &Runner{
+	r := &Runner{
 		store:   store,
 		logsDir: logsDir,
-	}, nil
+	}
+	r.PruneSpillLogs()
+	go r.pruneLoop()
+	return r, nil
+}
+
+// PruneSpillLogs removes spillover logs older than SpillLogTTLHours.
+func (r *Runner) PruneSpillLogs() {
+	ttlHours := r.store.Get().Limits.SpillLogTTLHours
+	if ttlHours <= 0 {
+		ttlHours = 24
+	}
+	cutoff := time.Now().Add(-time.Duration(ttlHours) * time.Hour)
+	entries, err := os.ReadDir(r.logsDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".log") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(r.logsDir, entry.Name()))
+		}
+	}
+}
+
+func (r *Runner) pruneLoop() {
+	ticker := time.NewTicker(1 * time.Hour)
+	defer ticker.Stop()
+	for range ticker.C {
+		r.PruneSpillLogs()
+	}
 }
 
 // RunBinary executes a binary directly via execve (no shell) with PGID isolation.
@@ -50,7 +121,7 @@ func (r *Runner) RunBinary(ctx context.Context, bin string, args []string, cwd s
 	return r.run(ctx, bin, args, cwd, timeoutSec)
 }
 
-// RunShell executes a shell command via /bin/bash -c (used only for Lane B elevated_exec after AST checks).
+// RunShell executes a shell command via /bin/bash -c (used only for Lane B elevated_exec or AST-verified dev_shell_safe).
 func (r *Runner) RunShell(ctx context.Context, command, cwd string, timeoutSec int) ExecResult {
 	return r.run(ctx, "/bin/bash", []string{"-c", command}, cwd, timeoutSec)
 }
@@ -75,9 +146,10 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	cmd.Env = buildEnv(p)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
+	stdoutBuf := newCappedBuffer(maxCaptureBytes)
+	stderrBuf := newCappedBuffer(maxCaptureBytes)
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return ExecResult{
@@ -99,8 +171,7 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	case waitErr = <-done:
 	case <-execCtx.Done():
 		timedOut = errors.Is(execCtx.Err(), context.DeadlineExceeded)
-		terminateProcessGroup(cmd.Process.Pid)
-		waitErr = <-done
+		waitErr = terminateProcessGroup(cmd.Process.Pid, done)
 	}
 
 	exitCode := 0
@@ -119,7 +190,7 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	outText, outTrunc := truncateHeadTail(rawOut, p.Limits.MaxInlineOutputBytes, p.Limits.HeadBytes, p.Limits.TailBytes)
 	errText, errTrunc := truncateHeadTail(rawErr, p.Limits.MaxInlineOutputBytes, p.Limits.HeadBytes, p.Limits.TailBytes)
 
-	truncated := outTrunc || errTrunc
+	truncated := outTrunc || errTrunc || stdoutBuf.dropped > 0 || stderrBuf.dropped > 0
 	var spillPath string
 	if truncated {
 		spillPath = r.writeSpillLog(traceID, rawOut, rawErr)
@@ -137,13 +208,20 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	}
 }
 
-func terminateProcessGroup(pid int) {
+// terminateProcessGroup sends SIGTERM to the process group and returns immediately if it exits,
+// escalating to SIGKILL only after a 3-second grace window.
+func terminateProcessGroup(pid int, done <-chan error) error {
 	if pid <= 0 {
-		return
+		return <-done
 	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	time.Sleep(3 * time.Second)
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Second):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		return <-done
+	}
 }
 
 func buildEnv(p *config.Policy) []string {

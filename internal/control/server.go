@@ -2,13 +2,17 @@ package control
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/local/gemini-dev-gateway/internal/audit"
@@ -17,7 +21,12 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/runner"
 )
 
+const maxControlBodyBytes int64 = 64 << 10 // 64 KB
+
 type StatusResponse struct {
+	Version      string             `json:"version,omitempty"`
+	ExePath      string             `json:"exe_path,omitempty"`
+	BinarySHA256 string             `json:"binary_sha256,omitempty"`
 	Mode         config.Mode        `json:"mode"`
 	PID          int                `json:"pid"`
 	UptimeSec    int64              `json:"uptime_sec"`
@@ -37,6 +46,10 @@ type ModeResponse struct {
 	Mode config.Mode `json:"mode"`
 }
 
+type StopJobRequest struct {
+	JobID string `json:"job_id"`
+}
+
 type KillAllResponse struct {
 	Mode        config.Mode `json:"mode"`
 	StoppedJobs int         `json:"stopped_jobs"`
@@ -44,29 +57,37 @@ type KillAllResponse struct {
 
 // Server exposes a local-only Unix Domain Socket (0600) control plane for the macOS MenuBar companion.
 type Server struct {
-	sockPath  string
-	startedAt time.Time
-	store     *config.Store
-	eval      *policy.Evaluator
-	bg        *runner.BGManager
-	aud       *audit.Logger
-	httpSrv   *http.Server
-	listener  net.Listener
+	sockPath     string
+	version      string
+	exePath      string
+	binarySHA256 string
+	startedAt    time.Time
+	store        *config.Store
+	eval         *policy.Evaluator
+	bg           *runner.BGManager
+	aud          *audit.Logger
+	httpSrv      *http.Server
+	listener     net.Listener
 }
 
 func NewServer(sockPath string, store *config.Store, eval *policy.Evaluator, bg *runner.BGManager, aud *audit.Logger) *Server {
+	exePath, binHash := selfBinaryFingerprint()
 	s := &Server{
-		sockPath:  config.ExpandHome(sockPath),
-		startedAt: time.Now(),
-		store:     store,
-		eval:      eval,
-		bg:        bg,
-		aud:       aud,
+		sockPath:     config.ExpandHome(sockPath),
+		version:      "dev",
+		exePath:      exePath,
+		binarySHA256: binHash,
+		startedAt:    time.Now(),
+		store:        store,
+		eval:         eval,
+		bg:           bg,
+		aud:          aud,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/mode", s.handleMode)
+	mux.HandleFunc("/v1/bg/stop", s.handleStopJob)
 	mux.HandleFunc("/v1/kill-all", s.handleKillAll)
 
 	s.httpSrv = &http.Server{
@@ -114,6 +135,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return err
 }
 
+func (s *Server) SetVersion(v string) {
+	if v != "" {
+		s.version = v
+	}
+}
+
 func (s *Server) SockPath() string {
 	return s.sockPath
 }
@@ -125,6 +152,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.store.Get()
 	resp := StatusResponse{
+		Version:      s.version,
+		ExePath:      s.exePath,
+		BinarySHA256: s.binarySHA256,
 		Mode:         p.Mode,
 		PID:          os.Getpid(),
 		UptimeSec:    int64(time.Since(s.startedAt).Seconds()),
@@ -143,6 +173,7 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
 	var req ModeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json body", http.StatusBadRequest)
@@ -161,6 +192,32 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 	})
 	log.Printf("[control] mode switched to %s", req.Mode)
 	writeJSON(w, http.StatusOK, ModeResponse{Mode: req.Mode})
+}
+
+func (s *Server) handleStopJob(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+	var req StopJobRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.JobID == "" {
+		http.Error(w, "invalid job_id", http.StatusBadRequest)
+		return
+	}
+	info, err := s.bg.Stop(req.JobID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	s.aud.Log(audit.Event{
+		Tool:     "control.bg_stop",
+		Lane:     "CONTROL",
+		Command:  req.JobID,
+		Decision: "AUTO_ALLOW",
+		RuleID:   "control.bg_stop",
+	})
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleKillAll(w http.ResponseWriter, r *http.Request) {
@@ -185,8 +242,35 @@ func (s *Server) handleKillAll(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// writeJSON marshals upfront and sets explicit Content-Length so HTTP/1.1 clients never hit chunked framing.
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "marshal error", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(data)
+}
+
+func selfBinaryFingerprint() (string, string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return exe, ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return exe, ""
+	}
+	return exe, hex.EncodeToString(h.Sum(nil))
 }

@@ -12,7 +12,7 @@ import (
 // Every parsed subcommand in the pipeline/chain must individually pass EvaluateExec or EvaluateGit.
 func (e *Evaluator) EvaluateShellSafe(script, cwd string) EvalResult {
 	p := e.store.Get()
-	pg := security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	pg := e.PathGuard()
 
 	canonCWD, err := pg.ValidateWorkspacePath(cwd, "")
 	if err != nil {
@@ -91,7 +91,7 @@ func (e *Evaluator) EvaluateShellSafe(script, cwd string) EvalResult {
 // EvaluateFSEdit evaluates a Lane A dev_fs_edit request (read, write, patch).
 func (e *Evaluator) EvaluateFSEdit(op, targetPath string) EvalResult {
 	p := e.store.Get()
-	pg := security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	pg := e.PathGuard()
 
 	op = strings.ToLower(strings.TrimSpace(op))
 	switch op {

@@ -12,11 +12,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Version is injected at build time via cmd/gdg (defaults to "dev").
+var Version = "dev"
+
 func boolPtr(b bool) *bool { return &b }
 
 type GatewayStatusInput struct{}
 
 type GatewayStatusOutput struct {
+	Version       string        `json:"version,omitempty"`
 	Mode          config.Mode   `json:"mode"`
 	PolicyPath    string        `json:"policy_path"`
 	Workspaces    []string      `json:"workspaces"`
@@ -92,7 +96,7 @@ type ToolResponse struct {
 func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *runner.BGManager, aud *audit.Logger) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "gemini-dev-gateway",
-		Version: "0.3.0-phase2",
+		Version: Version,
 	}, nil)
 
 	// 1. Meta: gateway_status
@@ -109,6 +113,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ GatewayStatusInput) (*mcp.CallToolResult, GatewayStatusOutput, error) {
 		p := store.Get()
 		return nil, GatewayStatusOutput{
+			Version:       Version,
 			Mode:          p.Mode,
 			PolicyPath:    store.Path(),
 			Workspaces:    eval.PathGuard().Workspaces(),

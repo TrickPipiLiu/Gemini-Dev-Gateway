@@ -2,48 +2,47 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PKG_DIR="${REPO_ROOT}/macos/GDGMenuBar"
-APP_DIR="${HOME}/Applications/GDGMenuBar.app"
+DIST_APP="${REPO_ROOT}/dist/Gemini Dev Gateway.app"
+TARGET_APP="/Applications/Gemini Dev Gateway.app"
+LEGACY_APP="${HOME}/Applications/GDGMenuBar.app"
+PLIST_PATH="${HOME}/Library/LaunchAgents/com.local.gdg.plist"
+UID_NUM="$(id -u)"
 
-echo "==> Building GDGMenuBar (Release)..."
-cd "${PKG_DIR}"
-swift build -c release
+bash "${REPO_ROOT}/scripts/build-app.sh"
 
-BIN_PATH="$(swift build -c release --show-bin-path)/GDGMenuBar"
-
-echo "==> Packaging ${APP_DIR}..."
-mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
-cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/GDGMenuBar"
-chmod 755 "${APP_DIR}/Contents/MacOS/GDGMenuBar"
-
-cat > "${APP_DIR}/Contents/Info.plist" << 'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key>
-  <string>GDGMenuBar</string>
-  <key>CFBundleDisplayName</key>
-  <string>GDG Menu Bar</string>
-  <key>CFBundleIdentifier</key>
-  <string>com.local.gdg.menubar</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.3.0</string>
-  <key>CFBundleExecutable</key>
-  <string>GDGMenuBar</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
-  <key>LSUIElement</key>
-  <true/>
-</dict>
-</plist>
-EOF
-
-echo "==> Restarting GDGMenuBar.app..."
+echo "==> Stopping menu bar app and LaunchAgent cleanly..."
 pkill -x GDGMenuBar 2>/dev/null || true
-open "${APP_DIR}"
-echo "==> Done! Look for the shield icon in your macOS menu bar."
+if [[ -f "${PLIST_PATH}" ]]; then
+  launchctl bootout "gui/${UID_NUM}" "${PLIST_PATH}" 2>/dev/null || true
+fi
+
+if [[ -d "${LEGACY_APP}" ]]; then
+  echo "==> Removing legacy ${LEGACY_APP}..."
+  rm -rf "${LEGACY_APP}"
+fi
+
+# Clean up any dangling legacy login item for GDGMenuBar
+osascript -e 'tell application "System Events" to if exists login item "GDGMenuBar" then delete login item "GDGMenuBar"' 2>/dev/null || true
+
+STAGE_APP="/Applications/.Gemini Dev Gateway.app.staging.$$"
+BACKUP_APP="/Applications/.Gemini Dev Gateway.app.backup.$$"
+cleanup() {
+  rm -rf "${STAGE_APP}"
+  if [[ -d "${BACKUP_APP}" && ! -d "${TARGET_APP}" ]]; then
+    mv "${BACKUP_APP}" "${TARGET_APP}"
+  fi
+}
+trap cleanup EXIT
+
+echo "==> Staging and atomically replacing ${TARGET_APP}..."
+ditto "${DIST_APP}" "${STAGE_APP}"
+if [[ -d "${TARGET_APP}" ]]; then
+  mv "${TARGET_APP}" "${BACKUP_APP}"
+fi
+mv "${STAGE_APP}" "${TARGET_APP}"
+rm -rf "${BACKUP_APP}"
+touch "${TARGET_APP}"
+
+echo "==> Launching ${TARGET_APP} (auto-bootstraps bundled gdg daemon)..."
+open "${TARGET_APP}"
+echo "==> Done! Gemini Dev Gateway is installed in /Applications and running in your menu bar."

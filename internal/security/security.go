@@ -1,6 +1,7 @@
 package security
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,9 +14,17 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+const DefaultMaxHTTPBodyBytes int64 = 8 << 20 // 8 MB
+
 // HTTPGuard enforces loopback Host allowlist, strict Origin rejection (anti-CSRF/DNS-rebinding),
 // and optional Bearer token authentication.
 func HTTPGuard(listenAddr, authTokenEnv string, next http.Handler) http.Handler {
+	return HTTPGuardDynamic(listenAddr, func() string { return authTokenEnv }, DefaultMaxHTTPBodyBytes, next)
+}
+
+// HTTPGuardDynamic dynamically reads the configured authTokenEnv (so policy hot-reloads take effect),
+// validates tokens in constant time, and caps incoming request bodies via http.MaxBytesReader.
+func HTTPGuardDynamic(listenAddr string, authTokenEnvFn func() string, maxBodyBytes int64, next http.Handler) http.Handler {
 	allowedHosts := map[string]struct{}{
 		listenAddr: {},
 	}
@@ -25,10 +34,6 @@ func HTTPGuard(listenAddr, authTokenEnv string, next http.Handler) http.Handler 
 	} else if strings.HasPrefix(listenAddr, "localhost:") {
 		port := strings.TrimPrefix(listenAddr, "localhost:")
 		allowedHosts["127.0.0.1:"+port] = struct{}{}
-	}
-	var authToken string
-	if authTokenEnv != "" {
-		authToken = os.Getenv(authTokenEnv)
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,11 +45,20 @@ func HTTPGuard(listenAddr, authTokenEnv string, next http.Handler) http.Handler 
 			http.Error(w, "origin header rejected", http.StatusForbidden)
 			return
 		}
-		if authToken != "" {
-			if r.Header.Get("Authorization") != "Bearer "+authToken {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
+		if authTokenEnvFn != nil {
+			if envName := strings.TrimSpace(authTokenEnvFn()); envName != "" {
+				if expected := os.Getenv(envName); expected != "" {
+					want := "Bearer " + expected
+					got := r.Header.Get("Authorization")
+					if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+						http.Error(w, "unauthorized", http.StatusUnauthorized)
+						return
+					}
+				}
 			}
+		}
+		if maxBodyBytes > 0 && r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -232,14 +246,24 @@ func CheckHardDenyScript(script, cwd string, pg *PathGuard) error {
 			// 3. Block catastrophic rm targets (/, ~, $HOME, or outside workspace with -r).
 			if cmdBase == "rm" {
 				hasRecursive := false
+				endOfFlags := false
 				for _, a := range args[1:] {
-					if strings.HasPrefix(a, "-") && (strings.Contains(a, "r") || strings.Contains(a, "R") || a == "--recursive") {
+					if a == "--" {
+						endOfFlags = true
+						continue
+					}
+					if !endOfFlags && strings.HasPrefix(a, "-") && (strings.Contains(a, "r") || strings.Contains(a, "R") || a == "--recursive") {
 						hasRecursive = true
 					}
 				}
 				if hasRecursive {
+					endOfFlags = false
 					for _, a := range args[1:] {
-						if strings.HasPrefix(a, "-") {
+						if !endOfFlags && a == "--" {
+							endOfFlags = true
+							continue
+						}
+						if !endOfFlags && strings.HasPrefix(a, "-") {
 							continue
 						}
 						trimmed := strings.TrimSpace(a)
@@ -259,6 +283,16 @@ func CheckHardDenyScript(script, cwd string, pg *PathGuard) error {
 				for _, candidate := range extractPathCandidates(a) {
 					if denied, pat := pg.IsHardDenied(candidate, cwd); denied {
 						violation = fmt.Errorf("argument %q references hard_deny_paths (%s)", a, pat)
+						return false
+					}
+				}
+			}
+		case *syntax.Assign:
+			if n.Value != nil {
+				val := wordToApproxString(n.Value)
+				for _, candidate := range extractPathCandidates(val) {
+					if denied, pat := pg.IsHardDenied(candidate, cwd); denied {
+						violation = fmt.Errorf("assignment value %q references hard_deny_paths (%s)", val, pat)
 						return false
 					}
 				}
@@ -318,6 +352,14 @@ func extractPathCandidates(arg string) []string {
 		if idx := strings.IndexByte(arg, '='); idx > 0 && idx < len(arg)-1 {
 			val := arg[idx+1:]
 			out = append(out, val)
+			return out
+		}
+		// Catch glued short-flag paths like -f~/.ssh/id_rsa or -T/etc/passwd
+		if !strings.HasPrefix(arg, "--") && len(arg) > 2 {
+			rest := arg[2:]
+			if strings.ContainsAny(rest, `/\~.`) {
+				out = append(out, rest)
+			}
 		}
 		return out
 	}

@@ -3,13 +3,17 @@ package audit
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
 type Event struct {
+	Seq        uint64   `json:"seq"`
 	Timestamp  string   `json:"timestamp"`
 	TraceID    string   `json:"trace_id"`
 	Tool       string   `json:"tool"`
@@ -30,6 +34,7 @@ type Event struct {
 
 type Logger struct {
 	mu            sync.Mutex
+	seq           uint64
 	path          string
 	maxBytes      int64
 	maxBackups    int
@@ -58,9 +63,23 @@ func (l *Logger) Log(ev Event) {
 	if ev.Timestamp == "" {
 		ev.Timestamp = time.Now().Format(time.RFC3339)
 	}
+	// Redact secrets before storing in memory or persisting to audit.jsonl.
+	ev.Command = security.RedactSecrets(ev.Command)
+	ev.Reason = security.RedactSecrets(ev.Reason)
+	ev.Error = security.RedactSecrets(ev.Error)
+	if len(ev.Args) > 0 {
+		redactedArgs := make([]string, len(ev.Args))
+		for i, a := range ev.Args {
+			redactedArgs[i] = security.RedactSecrets(a)
+		}
+		ev.Args = redactedArgs
+	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	l.seq++
+	ev.Seq = l.seq
 
 	l.recentAll = append(l.recentAll, ev)
 	if len(l.recentAll) > 20 {
@@ -81,15 +100,19 @@ func (l *Logger) Log(ev Event) {
 
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
+		log.Printf("[audit] open %s failed: %v", l.path, err)
 		return
 	}
 	defer f.Close()
 
 	data, err := json.Marshal(ev)
 	if err != nil {
+		log.Printf("[audit] marshal event failed: %v", err)
 		return
 	}
-	_, _ = f.Write(append(data, '\n'))
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		log.Printf("[audit] write %s failed: %v", l.path, err)
+	}
 }
 
 func (l *Logger) RecentBlocked(limit int) []Event {

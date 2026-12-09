@@ -48,6 +48,7 @@ type BinariesConfig struct {
 
 type BinaryRule struct {
 	AllowAllSubcommands bool     `yaml:"allow_all_subcommands"`
+	WorkspacePathsOnly  bool     `yaml:"workspace_paths_only"`
 	LeadingValueFlags   []string `yaml:"leading_value_flags"`
 	Subcommands         []string `yaml:"subcommands"`
 	AllowedScripts      []string `yaml:"allowed_scripts"`
@@ -223,8 +224,10 @@ func validate(p *Policy) error {
 
 // Store holds the active Policy atomically and supports fsnotify hot-reload.
 type Store struct {
-	path    string
-	current atomic.Pointer[Policy]
+	path         string
+	current      atomic.Pointer[Policy]
+	generation   atomic.Uint64
+	overrideMode atomic.Pointer[Mode]
 }
 
 func NewStore(path string) (*Store, error) {
@@ -235,6 +238,7 @@ func NewStore(path string) (*Store, error) {
 	}
 	s := &Store{path: expanded}
 	s.current.Store(p)
+	s.generation.Store(1)
 	return s, nil
 }
 
@@ -242,6 +246,7 @@ func NewStore(path string) (*Store, error) {
 func NewStaticStore(p *Policy) *Store {
 	s := &Store{}
 	s.current.Store(p)
+	s.generation.Store(1)
 	return s
 }
 
@@ -249,11 +254,15 @@ func (s *Store) Get() *Policy {
 	return s.current.Load()
 }
 
+func (s *Store) Generation() uint64 {
+	return s.generation.Load()
+}
+
 func (s *Store) Path() string {
 	return s.path
 }
 
-// SetMode atomically updates the active runtime mode in memory.
+// SetMode atomically updates the active runtime mode in memory and preserves it across hot-reloads.
 func (s *Store) SetMode(mode Mode) error {
 	switch mode {
 	case ModeAutoDev, ModeReviewAll, ModeReadOnly:
@@ -264,9 +273,12 @@ func (s *Store) SetMode(mode Mode) error {
 	if cur == nil {
 		return errors.New("no active policy loaded")
 	}
+	m := mode
+	s.overrideMode.Store(&m)
 	next := *cur
 	next.Mode = mode
 	s.current.Store(&next)
+	s.generation.Add(1)
 	return nil
 }
 
@@ -295,7 +307,15 @@ func (s *Store) Watch(done <-chan struct{}) error {
 				log.Printf("[config] hot-reload failed (keeping previous policy): %v", err)
 				return
 			}
+			// Preserve runtime mode override (e.g. Kill Switch READ_ONLY lock) across disk reloads.
+			if ov := s.overrideMode.Load(); ov != nil {
+				if p.Mode != *ov {
+					log.Printf("[config] hot-reload preserving runtime mode override %s (disk had %s)", *ov, p.Mode)
+				}
+				p.Mode = *ov
+			}
 			s.current.Store(p)
+			s.generation.Add(1)
 			log.Printf("[config] hot-reloaded policy from %s (mode=%s, workspaces=%d)", s.path, p.Mode, len(p.Workspaces))
 		}
 		for {

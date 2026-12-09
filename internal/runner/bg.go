@@ -81,6 +81,7 @@ type bgJob struct {
 	cmd          *exec.Cmd
 	pid          int
 	startedAt    time.Time
+	exitedAt     time.Time
 	lastAccessed time.Time
 	logs         *RingBuffer
 	mu           sync.Mutex
@@ -88,6 +89,11 @@ type bgJob struct {
 	exitCode     int
 	done         chan struct{}
 }
+
+const (
+	exitedJobTTL    = 30 * time.Minute
+	maxExitedRetain = 20
+)
 
 type BGManager struct {
 	store  *config.Store
@@ -154,6 +160,7 @@ func (m *BGManager) Start(bin string, args []string, cwd string) (BGJobInfo, err
 
 	m.mu.Lock()
 	m.jobs[id] = job
+	m.pruneExitedLocked(time.Now())
 	m.mu.Unlock()
 
 	go func() {
@@ -170,6 +177,7 @@ func (m *BGManager) Start(bin string, args []string, cwd string) (BGJobInfo, err
 		job.mu.Lock()
 		job.running = false
 		job.exitCode = code
+		job.exitedAt = time.Now()
 		job.mu.Unlock()
 		close(job.done)
 	}()
@@ -323,12 +331,47 @@ func (m *BGManager) reapLoop() {
 				}
 				j.mu.Unlock()
 			}
+			m.pruneExitedLocked(now)
 			m.mu.Unlock()
 
 			for _, j := range stale {
 				j.terminate()
 			}
 		}
+	}
+}
+
+// pruneExitedLocked removes exited jobs older than exitedJobTTL and caps retained exited history.
+// Caller must hold m.mu.
+func (m *BGManager) pruneExitedLocked(now time.Time) {
+	type exitedEntry struct {
+		id       string
+		exitedAt time.Time
+	}
+	var exited []exitedEntry
+	for id, j := range m.jobs {
+		j.mu.Lock()
+		running := j.running
+		ea := j.exitedAt
+		j.mu.Unlock()
+		if running {
+			continue
+		}
+		if !ea.IsZero() && now.Sub(ea) > exitedJobTTL {
+			delete(m.jobs, id)
+			continue
+		}
+		exited = append(exited, exitedEntry{id: id, exitedAt: ea})
+	}
+	for len(exited) > maxExitedRetain {
+		oldestIdx := 0
+		for i := 1; i < len(exited); i++ {
+			if exited[i].exitedAt.Before(exited[oldestIdx].exitedAt) {
+				oldestIdx = i
+			}
+		}
+		delete(m.jobs, exited[oldestIdx].id)
+		exited = append(exited[:oldestIdx], exited[oldestIdx+1:]...)
 	}
 }
 

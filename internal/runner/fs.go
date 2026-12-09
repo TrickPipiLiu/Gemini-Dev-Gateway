@@ -9,7 +9,10 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
-const maxReadBytes = 1024 * 1024 // 1 MB
+const (
+	maxReadBytes  = 1024 * 1024     // 1 MB
+	maxWriteBytes = 5 * 1024 * 1024 // 5 MB
+)
 
 type FSResult struct {
 	Op      string `json:"op"`
@@ -18,11 +21,15 @@ type FSResult struct {
 	Content string `json:"content,omitempty"`
 }
 
-// ReadFile reads a workspace file (capped at 1 MB) and redacts secrets before returning.
+// ReadFile reads a workspace file (capped at 1 MB), rejects symlinks (TOCTOU guard),
+// and redacts secrets before returning.
 func ReadFile(canonPath string) (FSResult, error) {
-	info, err := os.Stat(canonPath)
+	info, err := os.Lstat(canonPath)
 	if err != nil {
 		return FSResult{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return FSResult{}, fmt.Errorf("refusing to read symlink %q directly", canonPath)
 	}
 	if info.IsDir() {
 		return FSResult{}, fmt.Errorf("path %q is a directory", canonPath)
@@ -45,13 +52,19 @@ func ReadFile(canonPath string) (FSResult, error) {
 
 // WriteFileAtomic writes content atomically using a same-directory temp file + fsync + os.Rename.
 func WriteFileAtomic(canonPath, content string) (FSResult, error) {
+	if len(content) > maxWriteBytes {
+		return FSResult{}, fmt.Errorf("content exceeds %d bytes write limit (%d bytes)", maxWriteBytes, len(content))
+	}
 	dir := filepath.Dir(canonPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return FSResult{}, fmt.Errorf("create parent dir: %w", err)
 	}
 
 	mode := os.FileMode(0o644)
-	if info, err := os.Stat(canonPath); err == nil {
+	if info, err := os.Lstat(canonPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return FSResult{}, fmt.Errorf("refusing to overwrite symlink %q", canonPath)
+		}
 		mode = info.Mode().Perm()
 	}
 
@@ -98,6 +111,19 @@ func WriteFileAtomic(canonPath, content string) (FSResult, error) {
 func PatchFileAtomic(canonPath, oldText, newText string) (FSResult, error) {
 	if oldText == "" {
 		return FSResult{}, fmt.Errorf("old_text must not be empty")
+	}
+	info, err := os.Lstat(canonPath)
+	if err != nil {
+		return FSResult{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return FSResult{}, fmt.Errorf("refusing to patch symlink %q", canonPath)
+	}
+	if info.IsDir() {
+		return FSResult{}, fmt.Errorf("path %q is a directory", canonPath)
+	}
+	if info.Size() > maxWriteBytes {
+		return FSResult{}, fmt.Errorf("file %q exceeds %d bytes patch limit (%d bytes)", canonPath, maxWriteBytes, info.Size())
 	}
 	data, err := os.ReadFile(canonPath)
 	if err != nil {

@@ -77,27 +77,41 @@ binaries:
       subcommands: ["ps", "logs", "inspect", "images", "stats", "version", "info"]
     rg:
       allow_all_subcommands: true
+      workspace_paths_only: true
+    grep:
+      allow_all_subcommands: true
+      workspace_paths_only: true
     fd:
       allow_all_subcommands: true
+      workspace_paths_only: true
       deny_flags: ["-x", "--exec", "-X", "--exec-batch"]
+    find:
+      allow_all_subcommands: true
+      workspace_paths_only: true
+      deny_flags: ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]
     jq:
       allow_all_subcommands: true
     ls:
       allow_all_subcommands: true
+      workspace_paths_only: true
     cat:
       allow_all_subcommands: true
+      workspace_paths_only: true
     head:
       allow_all_subcommands: true
+      workspace_paths_only: true
     tail:
       allow_all_subcommands: true
+      workspace_paths_only: true
     wc:
       allow_all_subcommands: true
+      workspace_paths_only: true
     which:
       allow_all_subcommands: true
     curl:
       allow_all_subcommands: true
       allow_hosts: ["localhost", "127.0.0.1", "::1"]
-      deny_flags: ["-L", "--location", "-d", "--data", "--data-raw", "--data-binary", "-F", "--form", "-T", "--upload-file"]
+      deny_flags: ["-L", "--location", "-d", "--data", "--data-raw", "--data-binary", "-F", "--form", "-T", "--upload-file", "-o", "--output", "-O", "--remote-name", "-K", "--config"]
 
 git:
   auto_allow: ["status", "diff", "log", "show", "add", "commit", "fetch", "pull", "branch", "checkout", "switch", "stash"]

@@ -1,0 +1,100 @@
+import Foundation
+
+enum AppLanguage: String, CaseIterable, Identifiable {
+    case zh = "zh"
+    case en = "en"
+
+    var id: String { rawValue }
+
+    static var defaultLanguage: AppLanguage {
+        if let first = Locale.preferredLanguages.first, first.lowercased().hasPrefix("zh") {
+            return .zh
+        }
+        return .en
+    }
+
+    var toggleLabel: String {
+        switch self {
+        case .zh: return "EN"
+        case .en: return "中文"
+        }
+    }
+
+    var toggled: AppLanguage {
+        self == .zh ? .en : .zh
+    }
+}
+
+struct L10n {
+    let lang: AppLanguage
+
+    var appTitle: String { lang == .zh ? "Gemini 开发网关" : "Gemini Dev Gateway" }
+    var offline: String { lang == .zh ? "已离线" : "Offline" }
+    var backgroundJobs: String { lang == .zh ? "后台任务" : "Background Jobs" }
+    var stop: String { lang == .zh ? "停止" : "Stop" }
+    var killSwitchIdle: String { lang == .zh ? "停止全部任务并锁定只读" : "Stop All Jobs & Lock (Read-Only)" }
+    var killSwitchArmed: String { lang == .zh ? "再次点击确认停止并锁定" : "Click again to confirm Stop & Lock" }
+    var recentActivity: String { lang == .zh ? "最近活动" : "Recent Activity" }
+    var copied: String { lang == .zh ? "已复制" : "Copied" }
+    var noEvents: String { lang == .zh ? "暂无执行记录。" : "No commands recorded yet." }
+    var openPolicy: String { lang == .zh ? "打开 policy.yaml" : "Open policy.yaml" }
+    var refresh: String { lang == .zh ? "刷新" : "Refresh" }
+    var quit: String { lang == .zh ? "退出" : "Quit" }
+    var ruleLabel: String { lang == .zh ? "规则" : "Rule" }
+    var reasonLabel: String { lang == .zh ? "原因" : "Reason" }
+    var traceLabel: String { lang == .zh ? "追踪" : "Trace" }
+    var clickToCopy: String { lang == .zh ? "点击复制详情" : "Click to copy details" }
+    var switchLangHelp: String { lang == .zh ? "切换为英文界面" : "Switch to Chinese UI" }
+    var launchAtLogin: String { lang == .zh ? "开机自启" : "Launch at Login" }
+    var approveLoginItem: String { lang == .zh ? "前往系统设置批准" : "Approve in Settings" }
+    var startGateway: String { lang == .zh ? "启动网关服务" : "Start Gateway" }
+    var startingGateway: String { lang == .zh ? "正在启动…" : "Starting…" }
+    var noWorkspacesTitle: String { lang == .zh ? "尚未配置允许的工作区" : "No Workspaces Configured" }
+    var noWorkspacesDesc: String {
+        lang == .zh
+            ? "当前处于安全拒绝状态。请打开 policy.yaml 并在 workspaces 下添加你的项目目录。"
+            : "Fail-closed mode active. Open policy.yaml and add your project directories under workspaces."
+    }
+    var configureNow: String { lang == .zh ? "立即配置" : "Configure" }
+
+    func runningCount(_ count: Int) -> String {
+        lang == .zh ? "\(count) 个运行中" : "\(count) running"
+    }
+
+    func modeLabel(_ mode: GatewayMode) -> String {
+        switch (lang, mode) {
+        case (.zh, .autoDev): return "自动"
+        case (.zh, .reviewAll): return "全审"
+        case (.zh, .readOnly): return "只读"
+        case (.en, .autoDev): return "Auto"
+        case (.en, .reviewAll): return "Review"
+        case (.en, .readOnly): return "Read-Only"
+        }
+    }
+
+    func modeSummary(_ mode: GatewayMode) -> String {
+        switch (lang, mode) {
+        case (.zh, .autoDev): return "白名单研发工具零弹窗放行，高危操作自动弹出人工审批卡。"
+        case (.zh, .reviewAll): return "全部命令均升级为原生人工审批卡片，逐条确认后执行。"
+        case (.zh, .readOnly): return "锁定全部写入、后台任务启动与高危执行通道，仅限只读查询。"
+        case (.en, .autoDev): return "Allowlisted dev tools run silently; high-risk asks for approval."
+        case (.en, .reviewAll): return "All commands escalate to native human approval cards."
+        case (.en, .readOnly): return "Writes, background starts, and elevated commands are locked."
+        }
+    }
+
+    func shortDecision(_ decision: String) -> String {
+        switch decision {
+        case "AUTO_ALLOW": return lang == .zh ? "放行" : "ALLOW"
+        case "ESCALATION_REQUIRED": return lang == .zh ? "审批" : "ASK"
+        default: return lang == .zh ? "拒绝" : "DENY"
+        }
+    }
+
+    func accessibilityStatus(connected: Bool, mode: GatewayMode) -> String {
+        if connected {
+            return "\(appTitle): \(modeLabel(mode))"
+        }
+        return "\(appTitle): \(offline)"
+    }
+}

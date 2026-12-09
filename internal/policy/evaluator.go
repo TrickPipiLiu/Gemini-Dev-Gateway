@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/local/gemini-dev-gateway/internal/config"
 	"github.com/local/gemini-dev-gateway/internal/security"
@@ -28,22 +29,43 @@ type EvalResult struct {
 }
 
 type Evaluator struct {
-	store *config.Store
+	store     *config.Store
+	pgMu      sync.RWMutex
+	pgGen     uint64
+	cachedPG  *security.PathGuard
 }
 
 func NewEvaluator(store *config.Store) *Evaluator {
 	return &Evaluator{store: store}
 }
 
+// PathGuard returns a cached PathGuard rebuilt only when the underlying policy generation changes.
 func (e *Evaluator) PathGuard() *security.PathGuard {
+	gen := e.store.Generation()
+	e.pgMu.RLock()
+	if e.cachedPG != nil && e.pgGen == gen {
+		pg := e.cachedPG
+		e.pgMu.RUnlock()
+		return pg
+	}
+	e.pgMu.RUnlock()
+
+	e.pgMu.Lock()
+	defer e.pgMu.Unlock()
+	gen = e.store.Generation()
+	if e.cachedPG != nil && e.pgGen == gen {
+		return e.cachedPG
+	}
 	p := e.store.Get()
-	return security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	e.cachedPG = security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	e.pgGen = gen
+	return e.cachedPG
 }
 
 // EvaluateExec evaluates a Lane A dev_exec request.
 func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResult {
 	p := e.store.Get()
-	pg := security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	pg := e.PathGuard()
 
 	canonCWD, err := pg.ValidateWorkspacePath(cwd, "")
 	if err != nil {
@@ -182,6 +204,32 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 		}
 	}
 
+	if rule.WorkspacePathsOnly {
+		patternIdxs := patternArgIndices(bin, args)
+		for i, arg := range args {
+			if arg == "--" || patternIdxs[i] {
+				continue
+			}
+			if security.IsBareNonExistentToken(arg, canonCWD) {
+				continue
+			}
+			for _, cand := range security.ExtractPathCandidates(arg) {
+				if cand == "/dev/null" {
+					continue
+				}
+				if _, err := pg.ValidateWorkspacePath(cand, canonCWD); err != nil {
+					return EvalResult{
+						Decision:        DecisionDeny,
+						RiskLevel:       "HIGH",
+						RuleID:          "workspace.arg_boundary",
+						Reason:          fmt.Sprintf("argument %q escapes configured workspaces: %v", arg, err),
+						RecommendedTool: "elevated_exec",
+					}
+				}
+			}
+		}
+	}
+
 	return EvalResult{
 		Decision:     DecisionAllow,
 		RuleID:       "exec.allow." + bin,
@@ -192,7 +240,7 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 // EvaluateGit evaluates a Lane A dev_git request.
 func (e *Evaluator) EvaluateGit(action string, args []string, cwd string) EvalResult {
 	p := e.store.Get()
-	pg := security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	pg := e.PathGuard()
 
 	canonCWD, err := pg.ValidateWorkspacePath(cwd, "")
 	if err != nil {
@@ -275,7 +323,7 @@ func (e *Evaluator) EvaluateGit(action string, args []string, cwd string) EvalRe
 // EvaluateElevatedExec runs kernel Hard Deny + Mode Gate checks on Lane B elevated_exec.
 func (e *Evaluator) EvaluateElevatedExec(command, cwd string) EvalResult {
 	p := e.store.Get()
-	pg := security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	pg := e.PathGuard()
 
 	if p.Mode == config.ModeReadOnly {
 		return EvalResult{
@@ -316,7 +364,7 @@ func (e *Evaluator) EvaluateElevatedExec(command, cwd string) EvalResult {
 // EvaluateElevatedGit runs kernel Hard Deny + Mode Gate checks on Lane B elevated_git_remote.
 func (e *Evaluator) EvaluateElevatedGit(action string, args []string, cwd string) EvalResult {
 	p := e.store.Get()
-	pg := security.NewPathGuard(p.Workspaces, p.HardDenyPaths)
+	pg := e.PathGuard()
 
 	if p.Mode == config.ModeReadOnly {
 		return EvalResult{
@@ -404,6 +452,73 @@ func extractSubcommand(args, leadingValueFlags []string) (string, int) {
 		return a, i
 	}
 	return "", -1
+}
+
+// patternArgIndices identifies argument indices that hold search patterns (not filesystem paths)
+// for grep/rg so patterns with leading slashes (e.g. `grep -rn /api/v1/ .`) are not misclassified
+// as out-of-workspace paths while path targets and `-f <file>` still undergo strict boundary checks.
+func patternArgIndices(bin string, args []string) map[int]bool {
+	if bin != "grep" && bin != "rg" {
+		return nil
+	}
+	out := make(map[int]bool)
+	explicitPattern := false
+	endOfFlags := false
+	valueFlags := []string{
+		"-A", "-B", "-C", "-m", "-g", "-t", "-T",
+		"--after-context", "--before-context", "--context", "--max-count",
+		"--glob", "--iglob", "--type", "--type-not",
+		"--include", "--exclude", "--exclude-dir",
+	}
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !endOfFlags {
+			if a == "--" {
+				endOfFlags = true
+				continue
+			}
+			if a == "-e" || a == "--regexp" {
+				explicitPattern = true
+				if i+1 < len(args) {
+					out[i+1] = true
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--regexp=") || (strings.HasPrefix(a, "-e") && len(a) > 2) {
+				explicitPattern = true
+				out[i] = true
+				continue
+			}
+			if a == "-f" || a == "--file" {
+				// Pattern file IS a filesystem path; do not exempt i+1 from workspace validation.
+				explicitPattern = true
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "--file=") {
+				explicitPattern = true
+				continue
+			}
+			if slices.Contains(valueFlags, a) {
+				// Flag value (context count, glob, type) is not a target path.
+				if i+1 < len(args) {
+					out[i+1] = true
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+		}
+		if !explicitPattern {
+			out[i] = true
+			explicitPattern = true
+		}
+	}
+	return out
 }
 
 func validateURLHosts(args, allowHosts []string) error {

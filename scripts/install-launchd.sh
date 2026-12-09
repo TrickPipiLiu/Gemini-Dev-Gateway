@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Headless CLI-only LaunchAgent installer (installs standalone ~/.local/bin/gdg without the macOS Menu Bar app).
+# For the standard macOS desktop experience, use `scripts/build-dmg.sh` or `scripts/install-menubar.sh` instead.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

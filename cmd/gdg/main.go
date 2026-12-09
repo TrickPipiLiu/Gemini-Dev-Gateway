@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/local/gemini-dev-gateway/configs"
 	"github.com/local/gemini-dev-gateway/internal/audit"
 	"github.com/local/gemini-dev-gateway/internal/config"
 	"github.com/local/gemini-dev-gateway/internal/control"
@@ -22,6 +23,9 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/security"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Version is injected at build time via -ldflags "-X main.Version=...".
+var Version = "dev"
 
 func main() {
 	configPath := flag.String("config", config.DefaultConfigPath(), "path to policy.yaml")
@@ -74,9 +78,11 @@ func main() {
 	defer bgMgr.ShutdownAll()
 
 	eval := policy.NewEvaluator(store)
+	mcpserver.Version = Version
 	srv := mcpserver.New(store, eval, run, bgMgr, aud)
 
 	ctrlSrv := control.NewServer(*controlSock, store, eval, bgMgr, aud)
+	ctrlSrv.SetVersion(Version)
 	if err := ctrlSrv.Start(); err != nil {
 		log.Printf("[warn] control unix socket disabled (%s): %v", *controlSock, err)
 	}
@@ -90,7 +96,12 @@ func main() {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", security.HTTPGuard(listenAddr, p.Server.AuthTokenEnv, mcpHandler))
+	mux.Handle("/mcp", security.HTTPGuardDynamic(
+		listenAddr,
+		func() string { return store.Get().Server.AuthTokenEnv },
+		security.DefaultMaxHTTPBodyBytes,
+		mcpHandler,
+	))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprintln(w, "ok")
@@ -106,8 +117,8 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("GDG Phase 3 listening on http://%s/mcp (mode=%s, workspaces=%d, control=%s)",
-			listenAddr, p.Mode, len(p.Workspaces), ctrlSrv.SockPath())
+		log.Printf("GDG %s listening on http://%s/mcp (mode=%s, workspaces=%d, control=%s)",
+			Version, listenAddr, p.Mode, len(p.Workspaces), ctrlSrv.SockPath())
 		if len(p.Workspaces) == 0 {
 			log.Printf("[warn] no workspaces configured in %s; all workspace commands will be denied until configured", store.Path())
 		}
@@ -133,9 +144,5 @@ func runInitConfig(target string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	sample, err := os.ReadFile("configs/policy.example.yaml")
-	if err != nil {
-		return fmt.Errorf("read configs/policy.example.yaml (run from repo root): %w", err)
-	}
-	return os.WriteFile(dst, sample, 0o600)
+	return os.WriteFile(dst, configs.ExamplePolicyYAML, 0o600)
 }
