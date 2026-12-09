@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/local/gemini-dev-gateway/internal/audit"
@@ -101,6 +102,17 @@ func callJSONTool(t *testing.T, session *mcp.ClientSession, name string, args ma
 	}
 }
 
+// TestMCPToolCatalogAndAnnotations locks two things that the Gemini for Mac client
+// relies on for its native approval UX:
+//
+//  1. the exact tool catalog, so an accidental addition or rename is caught; and
+//  2. the destructiveHint invariant: destructiveHint MUST be true exactly for the
+//     elevated_* (Lane B) tools. Client-side approval is driven by destructiveHint
+//     alone — openWorldHint was measured to have no effect on prompting — so a Lane B
+//     tool that forgets the hint would execute high-risk commands with no human gate.
+//     Per the MCP spec an omitted destructiveHint defaults to true, which would
+//     instead turn every Lane A call into an approval prompt, so the hint must be
+//     set explicitly on every tool.
 func TestMCPToolCatalogAndAnnotations(t *testing.T) {
 	ws := t.TempDir()
 	session, cleanup := setupMCPClient(t, ws)
@@ -111,36 +123,63 @@ func TestMCPToolCatalogAndAnnotations(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 
-	expectedDestructive := map[string]bool{
-		"gateway_status":      false,
-		"dev_exec":            false,
-		"dev_shell_safe":      false,
-		"dev_git":             false,
-		"dev_fs_edit":         false,
-		"dev_bg":              false,
-		"elevated_exec":       true,
-		"elevated_git_remote": true,
+	expectedTools := []string{
+		"gateway_status",
+		"dev_exec",
+		"dev_shell_safe",
+		"dev_git",
+		"dev_fs_edit",
+		"dev_bg",
+		"elevated_exec",
+		"elevated_git_remote",
+	}
+	readOnlyTools := []string{"gateway_status"}
+
+	if len(listRes.Tools) != len(expectedTools) {
+		t.Fatalf("expected %d tools, got %d", len(expectedTools), len(listRes.Tools))
 	}
 
-	if len(listRes.Tools) != len(expectedDestructive) {
-		t.Fatalf("expected %d tools, got %d", len(expectedDestructive), len(listRes.Tools))
+	known := make(map[string]struct{}, len(expectedTools))
+	for _, name := range expectedTools {
+		known[name] = struct{}{}
+	}
+	wantReadOnly := make(map[string]struct{}, len(readOnlyTools))
+	for _, name := range readOnlyTools {
+		wantReadOnly[name] = struct{}{}
 	}
 
 	for _, tool := range listRes.Tools {
-		wantDestructive, ok := expectedDestructive[tool.Name]
-		if !ok {
+		if _, ok := known[tool.Name]; !ok {
 			t.Errorf("unexpected tool registered: %s", tool.Name)
 			continue
 		}
-		if tool.Annotations == nil || tool.Annotations.DestructiveHint == nil {
-			t.Errorf("tool %s missing DestructiveHint annotation", tool.Name)
+		if tool.Annotations == nil {
+			t.Errorf("tool %s has no annotations; destructiveHint would default to true", tool.Name)
 			continue
 		}
-		if *tool.Annotations.DestructiveHint != wantDestructive {
-			t.Errorf("tool %s DestructiveHint=%v, want %v", tool.Name, *tool.Annotations.DestructiveHint, wantDestructive)
+		if tool.Annotations.DestructiveHint == nil {
+			t.Errorf("tool %s must set destructiveHint explicitly (spec default is true)", tool.Name)
+			continue
 		}
-		if tool.Name == "gateway_status" && !tool.Annotations.ReadOnlyHint {
-			t.Errorf("gateway_status must declare ReadOnlyHint=true")
+		if tool.Annotations.OpenWorldHint == nil {
+			t.Errorf("tool %s must set openWorldHint explicitly", tool.Name)
+		}
+
+		wantDestructive := strings.HasPrefix(tool.Name, "elevated_")
+		if got := *tool.Annotations.DestructiveHint; got != wantDestructive {
+			t.Errorf("tool %s destructiveHint=%v, want %v (only elevated_* may be destructive)", tool.Name, got, wantDestructive)
+		}
+
+		if tool.Annotations.ReadOnlyHint && *tool.Annotations.DestructiveHint {
+			t.Errorf("tool %s cannot be both read-only and destructive", tool.Name)
+		}
+
+		wantRO := false
+		if _, ok := wantReadOnly[tool.Name]; ok {
+			wantRO = true
+		}
+		if tool.Annotations.ReadOnlyHint != wantRO {
+			t.Errorf("tool %s readOnlyHint=%v, want %v", tool.Name, tool.Annotations.ReadOnlyHint, wantRO)
 		}
 	}
 }

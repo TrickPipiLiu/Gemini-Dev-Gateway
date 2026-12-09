@@ -1,5 +1,8 @@
 #!/bin/zsh
-# Local dev helper for running bin/gdg in the foreground/background without launchd.
+# DEV-ONLY helper for running bin/gdg manually, without launchd.
+# The production way to run GDG is scripts/install-launchd.sh (KeepAlive service);
+# this script refuses to start while that service is loaded so it cannot fight
+# launchd for port 8770 and trigger a restart storm.
 # Usage: ./run-probe.sh [start|stop|status]
 set -euo pipefail
 
@@ -49,12 +52,22 @@ case "${1:-start}" in
     lsof -nP -iTCP:"$PORT" -sTCP:LISTEN || true
     ;;
   stop)
-    if running; then
-      kill "$(cat "$PIDFILE")" && echo "stopped pid=$(cat "$PIDFILE")"
-      rm -f "$PIDFILE"
+    if launchd_active; then
+      echo "NOTE: com.local.gdg is managed by launchd; 'stop' only affects the dev pidfile." >&2
+      echo "      Use: launchctl bootout gui/${UID_NUM} ~/Library/LaunchAgents/com.local.gdg.plist" >&2
+    fi
+    pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      # PIDs get recycled; only kill a process we can prove is our binary.
+      cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+      case "$cmd" in
+        "$BIN"*) kill "$pid" && echo "stopped pid=$pid" ;;
+        *) echo "WARN: pidfile pid=$pid is not $BIN; refusing to kill it (cmd: ${cmd:-unknown})" >&2 ;;
+      esac
     else
       echo "not running"
     fi
+    rm -f "$PIDFILE"
     ;;
   status)
     if launchd_active; then

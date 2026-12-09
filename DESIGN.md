@@ -1,7 +1,7 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.1）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.2）
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`）
-- **版本**：`v1.1`（已整合安全攻防与 Go / macOS 落地审查修订）
+- **版本**：`v1.2`（已整合安全攻防与 Go / macOS 落地审查修订，并按 Phase 2 实测结果补充第 10 节）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -297,37 +297,44 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 
 ```text
 Gemini-Dev-Gateway/
-├── DESIGN.md                        # 本架构设计文档（v1.1）
+├── DESIGN.md                        # 本架构设计文档（v1.2）
 ├── go.mod
 ├── go.sum
+├── run-probe.sh                     # 仅开发用：手动起停；launchd 已加载时拒绝启动
 ├── cmd/
 │   └── gdg/
-│       └── main.go                  # 启动入口、信号处理、优雅退出与子进程回收
+│       └── main.go                  # 启动入口、HTTPGuard 挂载、/healthz、信号处理与子进程回收
 ├── internal/
 │   ├── config/
-│   │   ├── policy.go                # policy.yaml 结构定义、Fail-Closed 校验与默认值
-│   │   └── watcher.go               # fsnotify 热加载 + atomic.Pointer 切换
+│   │   └── policy.go                # policy.yaml 结构、Fail-Closed 校验、默认值与 fsnotify 热加载
 │   ├── security/
-│   │   ├── path.go                  # realpath 归一化、doublestar/v4 黑名单与工作区围栏
-│   │   ├── ast.go                   # 基于 mvdan.cc/sh 的严格 AST 白名单与 Hard Deny 校验
-│   │   ├── redact.go                # 输出密钥正则脱敏
-│   │   └── httpguard.go             # Host/Origin 防伪与 Bearer Token 中间件
+│   │   ├── security.go              # HTTPGuard（Host/Origin/Token）、PathGuard 围栏、hard_deny、密钥脱敏
+│   │   └── ast_allowlist.go         # mvdan.cc/sh 严格 AST 白名单与内核 hard-deny 脚本检查
 │   ├── policy/
-│   │   └── evaluator.go             # PDP 决策引擎（含前置参数解析与双通道路由）
+│   │   ├── evaluator.go             # Lane A/B 决策引擎（Exec / Git / Elevated）
+│   │   └── phase2.go                # dev_shell_safe AST 流水线与 dev_fs_edit 评估
 │   ├── runner/
 │   │   ├── exec.go                  # Direct execve、PATH/环境合成、超时、4KB+12KB 截断
 │   │   ├── fs.go                    # 原子文件写入与唯一匹配 patch
 │   │   └── bg.go                    # PGID 后台进程托管与 1MB 环形日志缓冲
 │   ├── audit/
 │   │   └── logger.go                # 0600 权限 JSONL 审计日志与按大小轮转
+│   ├── control/
+│   │   └── server.go                # 仅 Unix Socket（0600）：/v1/status、/v1/mode、/v1/kill-all
 │   └── mcpserver/
-│       ├── server.go                # MCP Streamable HTTP 服务端与工具注册
-│       └── handlers.go              # 8 个工具的入参校验与路由实现
+│       └── server.go                # MCP Streamable HTTP 服务端、8 工具注册与注解
 ├── configs/
 │   └── policy.example.yaml          # 开箱即用的默认策略模板
-└── deploy/
-    └── launchd/
-        └── com.local.gdg.plist      # macOS LaunchAgent 自启模板（含完整 PATH）
+├── deploy/
+│   └── launchd/
+│       └── com.local.gdg.plist.tmpl # macOS LaunchAgent 模板（含完整 PATH）
+├── scripts/
+│   ├── install-launchd.sh           # 编译 + 安装到 ~/.local/bin + 注册/重载 LaunchAgent + healthz 校验
+│   ├── install-menubar.sh          # 菜单栏伴侣端构建安装
+│   ├── mcp_call.py                  # 命令行直调单个 MCP 工具（联调/排障）
+│   └── tool_matrix.py               # 批量跑工具矩阵，用于客户端行为对照
+└── macos/
+    └── GDGMenuBar/                  # SwiftUI MenuBarExtra 伴侣端（Phase 3）
 ```
 
 ---
@@ -339,6 +346,7 @@ Gemini-Dev-Gateway/
 - 配置文件路径：`~/.config/gdg/policy.yaml`（权限 `0600`）
 - 审计与溢出日志：`~/.local/state/gdg/audit.jsonl` 与 `~/.local/state/gdg/logs/`（目录 `0700`、文件 `0600`）
 - 通过 `~/Library/LaunchAgents/com.local.gdg.plist` 配置 `RunAtLoad=true`、`KeepAlive=true` 以及显式 `EnvironmentVariables`（`PATH`、`HOME`），开机无感自启、异常自动拉起。
+- **客户端注册方式**：Gemini for Mac 不通过 UI 表单登记本地 MCP，而是读取 `~/.gemini/config/mcp_config.json`，条目形如 `"gdg": {"serverUrl": "http://127.0.0.1:8770/mcp"}`；该文件仅接受回环（loopback）HTTP 地址，且在应用启动时懒加载——**新增或改动条目后必须重启 Gemini 才会生效**，重启后在 MCP 设置里重新拨一次开关以拉取最新的工具清单。
 
 ### 8.2 与现有工具栈及 `local-dev-workflow` 融合
 - **Connected Folders 内文件操作**：继续优先使用内置 `client:view_file` / `client:grep_search` / `client:replace_file_content`。
@@ -366,3 +374,32 @@ Gemini-Dev-Gateway/
 
 ### Phase 3：macOS 菜单栏控制端（可选，1 天）
 - **交付物**：轻量 SwiftUI `MenuBarExtra` 应用，经 Unix Socket 实时切换 `AUTO_DEV / REVIEW_ALL / READ_ONLY`、查看实时命令流、提供紧急 Kill Switch（及按需开启本机 Touch ID 审批兜底）。
+
+---
+
+## 10. Phase 2 落地状态与实测结论
+
+### 10.1 已交付能力
+8 个工具全部上线并经真实客户端调用验证：`gateway_status` / `dev_exec` / `dev_shell_safe` / `dev_git` / `dev_fs_edit` / `dev_bg` / `elevated_exec` / `elevated_git_remote`。另含：launchd 常驻（`SIGKILL` 后由 `KeepAlive` 实测自动拉起）、`policy.yaml` 的 fsnotify 热重载（150 ms 去抖）、Unix Socket 控制面（模式切换与 Kill Switch）、`audit.jsonl` 轮转与溢出日志、菜单栏伴侣端骨架。
+
+### 10.2 Gemini for Mac 审批行为的实测结论
+第 9 节 Phase 0 遗留的三个问题已有确定性答案：
+1. **只有 `destructiveHint` 影响弹窗决策**：`false` 零弹窗直接执行；`true` 弹出原生审批卡，确认后网关返回 `AUTO_ALLOW`（`elevated.approved`，`risk_level=HIGH`）。
+2. **`openWorldHint` 对弹窗没有任何影响**：`dev_exec`/`dev_git`/`dev_bg`/`elevated_*` 标为 `true`、`dev_fs_edit` 标为 `false`，客户端行为毫无差异。
+3. **`readOnlyHint: true` 不是免弹窗的前提**：`dev_exec` 的 `readOnlyHint` 为 `false`，依然零弹窗。
+
+结论：**注解正确性是客户端侧唯一的安全闸门**，真正的强制力来自网关内部的 fail-closed 策略；而 MCP 规范中 `destructiveHint` 缺省值为 `true`，漏写等价于把工具标成高危。
+
+因此该不变量由 `internal/mcpserver/server_test.go` 的 `TestMCPToolCatalogAndAnnotations` 以命名约定锁定：`destructiveHint == true` 当且仅当工具名以 `elevated_` 开头；每个工具必须显式设置 `destructiveHint` 与 `openWorldHint`；`readOnlyHint` 仅允许 `gateway_status`；read-only 与 destructive 不得共存。新增 Lane B 工具若漏标，测试会直接失败。
+
+### 10.3 已知缺口与待决策项
+1. **`dev_exec` 的参数路径不受工作区约束**：只有 `cwd` 会做工作区校验，因此 `grep -l root /etc/hosts` 这类调用会在零弹窗下读取工作区外任意当前用户可读文件（命中 `hard_deny_paths` 者除外）。这是当前最大的暴露面；收紧为「只读二进制的路径参数也必须在工作区内」需要以牺牲部分便利性为代价，尚未决策。
+2. **搜索类工具依赖本机安装状态**：`rg` / `fd` / `pnpm` 未在本机安装，对应策略规则暂为惰性；当前搜索能力由 `grep`（`allow_all_subcommands`）与 `find`（禁用 `-exec` / `-execdir` / `-ok` / `-delete` / `-fprint*` / `-fls`）提供。
+3. **裸词 hard-deny 豁免**：不含路径分隔符、且磁盘上并不存在的裸词参数不做 `hard_deny_paths` 匹配（否则 `grep -rn id_rsa .` 的搜索串会被当成路径而误拦）；一旦同名文件真实存在，规则重新生效。含 `*` `?` `[` `]` `{` `}` `!` 的 glob 参数仍然 fail-closed。
+4. **供应链风险不在防护范围**：见 6.1。
+
+### 10.4 质量与运维基线
+- 单元测试：`go test ./...` 全绿；语句覆盖率 control 68.9%、mcpserver 64.8%、policy 76.0%、runner 78.0%。`internal/security` 中 `HTTPGuard` 已直接覆盖 100%（Host 白名单含 DNS rebinding 变体、任意 `Origin` 拒绝、Bearer Token 各分支），其余函数经 policy 测试间接覆盖约 70%。
+- `gofmt -l` 与 `go vet` 均无输出。
+- 单实例保障：LaunchAgent `KeepAlive=true`；`run-probe.sh` 在服务已加载时拒绝 `start`，其 `stop` 会先用 `ps` 校验 pid 确实属于 `bin/gdg` 才执行 kill，避免 PID 回收后误杀无关进程。
+- 变更生效方式：仅改策略无需重启（热重载）；二进制变更需重新执行 `scripts/install-launchd.sh`；客户端工具清单变更需重启 Gemini for Mac。
