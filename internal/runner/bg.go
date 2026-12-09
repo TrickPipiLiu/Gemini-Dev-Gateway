@@ -62,15 +62,15 @@ func (rb *RingBuffer) TailLines(n int) (string, bool) {
 }
 
 type BGJobInfo struct {
-	JobID      string   `json:"job_id"`
-	Bin        string   `json:"bin"`
-	Args       []string `json:"args,omitempty"`
-	CWD        string   `json:"cwd"`
-	PID        int      `json:"pid"`
-	Running    bool     `json:"running"`
-	ExitCode   int      `json:"exit_code"`
-	StartedAt  string   `json:"started_at"`
-	UptimeSec  int64    `json:"uptime_sec"`
+	JobID     string   `json:"job_id"`
+	Bin       string   `json:"bin"`
+	Args      []string `json:"args,omitempty"`
+	CWD       string   `json:"cwd"`
+	PID       int      `json:"pid"`
+	Running   bool     `json:"running"`
+	ExitCode  int      `json:"exit_code"`
+	StartedAt string   `json:"started_at"`
+	UptimeSec int64    `json:"uptime_sec"`
 }
 
 type bgJob struct {

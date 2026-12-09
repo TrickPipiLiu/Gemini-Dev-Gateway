@@ -17,12 +17,12 @@ func boolPtr(b bool) *bool { return &b }
 type GatewayStatusInput struct{}
 
 type GatewayStatusOutput struct {
-	Mode          config.Mode        `json:"mode"`
-	PolicyPath    string             `json:"policy_path"`
-	Workspaces    []string           `json:"workspaces"`
-	AuditLogPath  string             `json:"audit_log_path"`
-	ActiveBGJobs  int                `json:"active_bg_jobs"`
-	RecentBlocked []audit.Event      `json:"recent_blocked"`
+	Mode          config.Mode   `json:"mode"`
+	PolicyPath    string        `json:"policy_path"`
+	Workspaces    []string      `json:"workspaces"`
+	AuditLogPath  string        `json:"audit_log_path"`
+	ActiveBGJobs  int           `json:"active_bg_jobs"`
+	RecentBlocked []audit.Event `json:"recent_blocked"`
 }
 
 type DevExecInput struct {

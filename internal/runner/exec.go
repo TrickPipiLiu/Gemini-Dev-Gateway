@@ -30,8 +30,8 @@ type ExecResult struct {
 }
 
 type Runner struct {
-	store    *config.Store
-	logsDir  string
+	store   *config.Store
+	logsDir string
 }
 
 func NewRunner(store *config.Store, stateDir string) (*Runner, error) {

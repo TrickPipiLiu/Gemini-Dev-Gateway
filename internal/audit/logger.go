@@ -10,22 +10,22 @@ import (
 )
 
 type Event struct {
-	Timestamp   string   `json:"timestamp"`
-	TraceID     string   `json:"trace_id"`
-	Tool        string   `json:"tool"`
-	Lane        string   `json:"lane"`
-	Command     string   `json:"command,omitempty"`
-	Args        []string `json:"args,omitempty"`
-	CWD         string   `json:"cwd,omitempty"`
-	Decision    string   `json:"decision"`
-	RuleID      string   `json:"rule_id,omitempty"`
-	RiskLevel   string   `json:"risk_level,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	ExitCode    int      `json:"exit_code"`
-	DurationMS  int64    `json:"duration_ms"`
-	Error       string   `json:"error,omitempty"`
-	Truncated   bool     `json:"truncated,omitempty"`
-	SpillLog    string   `json:"spill_log,omitempty"`
+	Timestamp  string   `json:"timestamp"`
+	TraceID    string   `json:"trace_id"`
+	Tool       string   `json:"tool"`
+	Lane       string   `json:"lane"`
+	Command    string   `json:"command,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	CWD        string   `json:"cwd,omitempty"`
+	Decision   string   `json:"decision"`
+	RuleID     string   `json:"rule_id,omitempty"`
+	RiskLevel  string   `json:"risk_level,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	ExitCode   int      `json:"exit_code"`
+	DurationMS int64    `json:"duration_ms"`
+	Error      string   `json:"error,omitempty"`
+	Truncated  bool     `json:"truncated,omitempty"`
+	SpillLog   string   `json:"spill_log,omitempty"`
 }
 
 type Logger struct {
