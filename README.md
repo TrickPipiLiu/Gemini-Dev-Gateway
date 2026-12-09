@@ -1,5 +1,7 @@
 # Gemini Dev Gateway (GDG)
 
+**English** | [简体中文](README.zh-CN.md)
+
 [![CI](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TrickPipiLiu/Gemini-Dev-Gateway)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -92,13 +94,13 @@ Regenerate the vector macOS app icon (`AppIcon.icns` + `AppIcon.png`):
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-See [DESIGN.md](DESIGN.md) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, and [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification.
+See [Architecture Design (EN)](docs/DESIGN.en.md) ([中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, and [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification.
 
 ## Community & Governance
 
 - [CHANGELOG.md](CHANGELOG.md) — Release history
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup and security invariants
-- [SECURITY.md](SECURITY.md) — Threat model and vulnerability disclosure policy
+- [CONTRIBUTING.md](CONTRIBUTING.md) ([简体中文](docs/CONTRIBUTING.zh-CN.md)) — Development setup and security invariants
+- [SECURITY.md](SECURITY.md) ([简体中文](docs/SECURITY.zh-CN.md)) — Threat model and vulnerability disclosure policy
 - [LICENSE](LICENSE) — MIT License
 
 ## Uninstall

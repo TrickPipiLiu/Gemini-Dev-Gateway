@@ -1,5 +1,7 @@
 # Contributing to Gemini Dev Gateway
 
+**English** | [简体中文](docs/CONTRIBUTING.zh-CN.md)
+
 Thank you for your interest in contributing to **Gemini Dev Gateway (GDG)**!
 
 ## Prerequisites

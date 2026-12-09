@@ -1,0 +1,41 @@
+# 贡献指南
+
+[English](../CONTRIBUTING.md) | **简体中文**
+
+感谢关注并参与 **Gemini Dev Gateway (GDG)** 的开源建设！
+
+## 开发环境要求
+
+- **macOS 13.0+**（Apple Silicon 或 Intel）
+- **Go 1.23+**（具体版本见 `go.mod`）
+- **Xcode Command Line Tools**（`swift`、`codesign`、`hdiutil`）
+
+## 本地开发与构建命令
+
+```bash
+# 运行 Go 静态检查与竞态单元测试
+make vet
+make test
+
+# 编译 Go 守护进程与 SwiftUI 菜单栏 Release 二进制
+make build
+make swift
+
+# 组装自包含 macOS .app 与 .dmg 安装镜像
+make app
+make dmg
+```
+
+## 不可退让的工程与安全不变量
+
+1. **默认拒绝（Fail-Closed）**：未经充分安全论证并补充回归测试，不得放宽默认白名单、空工作区拒绝策略或 `hard_deny_paths`。
+2. **工具注解契约**：`destructiveHint: true` 严格仅限 `elevated_*` 工具使用（由 `internal/mcpserver/server_test.go` 中的 `TestMCPToolCatalogAndAnnotations` 锁定）。
+3. **UDS 独占控制面**：本地管理接口（`/v1/mode`、`/v1/workspaces`、`/v1/bg/stop`、`/v1/bg/logs`、`/v1/kill-all`）严禁暴露在 MCP HTTP 监听端口上。
+4. **开源卫生红线**：严禁向仓库提交个人用户名、绝对用户目录路径、API Token 或本机 `policy.yaml`。
+5. **macOS 13 兼容性**：SwiftUI 代码必须兼容 `LSMinimumSystemVersion = 13.0`（`Package.swift` 中的 `.macOS(.v13)`）。
+
+## 提交 Pull Request
+
+- 建议使用清晰规范的提交信息（推荐 Conventional Commits，如 `feat(policy): ...`、`fix(ui): ...`、`docs: ...`）。
+- 任何新增策略规则、AST 检查或控制面端点都必须附带单元测试。
+- 提交 PR 前请确保 `make vet`、`make test` 与 `make swift` 零警告通过。

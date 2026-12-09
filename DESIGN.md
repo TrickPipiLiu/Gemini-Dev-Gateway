@@ -1,5 +1,7 @@
 # Gemini Dev Gateway (GDG) 架构设计文档（v1.4）
 
+[English](docs/DESIGN.en.md) | **简体中文**
+
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
 - **版本**：`v1.4`（已同步 v0.4.0 零 YAML 工作区管理、沉浸式菜单栏 UI/UX 升级、后台任务实时日志抽屉与安全加固结果）
 - **目标平台**：macOS（Apple Silicon 优先）
@@ -297,9 +299,13 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 
 ```text
 Gemini-Dev-Gateway/
-├── README.md                        # 开源安装、安全信任边界与验证说明
-├── DESIGN.md                        # 本架构设计文档（v1.4）
+├── README.md                        # 开源安装、安全信任边界与验证说明（English）
+├── README.zh-CN.md                  # 开源安装、安全信任边界与验证说明（简体中文）
+├── DESIGN.md                        # 本架构设计文档（v1.4，简体中文）
 ├── docs/
+│   ├── DESIGN.en.md                 # 架构设计文档（v1.4，English）
+│   ├── CONTRIBUTING.zh-CN.md        # 贡献指南（简体中文）
+│   ├── SECURITY.zh-CN.md            # 安全策略（简体中文）
 │   ├── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
 │   └── UI_OPTIMIZATION_PLAN.md      # v0.4.0 菜单栏应用 UI/UX 深度优化方案
 ├── LICENSE                          # MIT 开源许可证

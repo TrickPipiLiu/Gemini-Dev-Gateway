@@ -1,0 +1,111 @@
+# Gemini Dev Gateway (GDG)
+
+[English](README.md) | **简体中文**
+
+[![CI](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TrickPipiLiu/Gemini-Dev-Gateway)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: macOS 13+](https://img.shields.io/badge/Platform-macOS%2013%2B-lightgrey.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
+
+面向 **Gemini for Mac** 的本地 macOS MCP 策略网关（`127.0.0.1:8770/mcp`）与原生 SwiftUI 菜单栏伴侣应用。配置工作区内的常规研发命令零弹窗静默放行（`AUTO_ALLOW`），高危或远端变更操作自动触发原生人工审批卡片（`ESCALATION_REQUIRED`），危险命令与敏感凭据访问由确定性 Go 安全内核直接拦截（`HARD_DENY`）。
+
+## 核心特性
+
+- **双通道 MCP 策略网关**：8 个正交工具按通道清晰拆分——Lane A（`destructiveHint: false`）实现常规研发零弹窗流转，Lane B（`destructiveHint: true`）触发 Gemini for Mac 原生人工审批卡片。
+- **确定性代码级安全内核**：
+  - 读/搜工具（`cat`、`ls`、`head`、`tail`、`wc`、`find`、`grep`、`rg`、`fd`）强制启用 `workspace_paths_only` 工作区围栏，并为 `grep`/`rg` 提供搜索模式位感知。
+  - `dev_shell_safe` 采用严格 Bash AST 节点白名单（`mvdan.cc/sh/v3`），`elevated_exec` 强制执行内核硬拒绝 AST 校验（拦截 `sudo`、`rm -rf -- /`、短参粘连路径与敏感变量赋值）。
+  - 符号链接安全的原子文件编辑（`os.Lstat`、5 MB 写入上限）、恒定时间 Bearer Token 鉴权、HTTP/UDS `MaxBytesReader`，以及命令输出与 `audit.jsonl` 全字段密钥自动脱敏。
+- **原生 macOS 菜单栏应用（`Gemini Dev Gateway.app`）**：
+  - 自包含 `.app` 应用包（内置 `GDGMenuBar`、`gdg` 守护进程、矢量 `AppIcon.icns` 与 `policy.example.yaml`），通过标准拖拽式 `.dmg` 镜像分发。
+  - 零终端首次启动自动引导、原生 `SMAppService` 开机自启、SHA-256 守护进程自动升级收敛，以及带状态角标的 18pt CoreGraphics 矢量单色菜单栏模板图标。
+  - 零 YAML 图形化工作区管理（`+` 原生目录选择器、Finder 定位、悬停移除，底层保留注释原子写回 `policy.yaml`）、语义氛围模式卡（`⌘1`/`⌘2`/`⌘3`）、支持 **全部 / 拦截** 筛选的手风琴审计流、后台任务实时日志抽屉、只读 Gemini MCP 配置检测引导条、**中文 / EN** 双语切换、两步防误触 Kill Switch 与一键脱敏诊断报告。
+
+## macOS 安装方式
+
+### 方式一：DMG 安装镜像（推荐）
+
+1. 从 [Releases](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases) 下载（或本地执行 `bash scripts/build-dmg.sh` 构建）`Gemini-Dev-Gateway.dmg`。
+2. 打开 DMG，将 **Gemini Dev Gateway.app** 拖入 **Applications（应用程序）**。
+3. 从 `/Applications` 启动 **Gemini Dev Gateway**，首次启动会自动完成：
+   - 若缺失 `~/.config/gdg/policy.yaml`，从内置模板自动初始化（权限 `0600`）。
+   - 注册并启动内置 `gdg` 守护进程作为用户态 `LaunchAgent`（`com.local.gdg`）。
+4. 点击菜单栏应用中的 **`+`** 按钮选择受信任的项目目录（或手动编辑 `~/.config/gdg/policy.yaml` 中的 `workspaces:`；默认空工作区处于 Fail-Closed 安全拒绝状态）。
+
+> **Gatekeeper 提示（未公证 / ad-hoc 签名版本）**：若 macOS 拦截下载的未公证 DMG/应用，可在打开前清除隔离属性：
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/Gemini Dev Gateway.app"
+> ```
+
+### 方式二：从源码本地编译并安装
+
+```bash
+bash scripts/install-menubar.sh
+```
+
+正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
+
+```bash
+GDG_VERSION=0.4.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+```
+
+### 方式三：无 UI 纯 CLI LaunchAgent 模式
+
+```bash
+bash scripts/install-launchd.sh
+```
+
+也可在任意目录通过内嵌模板（`//go:embed`）初始化 `~/.config/gdg/policy.yaml`：
+
+```bash
+gdg --init-config
+```
+
+## 接入 Gemini for Mac
+
+将 `gdg` 写入 `~/.gemini/config/mcp_config.json` 并重启 Gemini for Mac：
+
+```json
+{
+  "mcpServers": {
+    "gdg": {
+      "serverUrl": "http://127.0.0.1:8770/mcp"
+    }
+  }
+}
+```
+
+## 安全模型与信任边界
+
+- **工作区信任边界**：自动放行的构建/测试工具链（`go test`、`npm`/`pnpm` 脚本、`swift build`、`dotnet test`）会执行仓库内的构建代码。请仅将受信任的项目目录加入 `workspaces`，切勿添加整个用户主目录（`~`）或不可信的下载目录。
+- **默认拒绝（Fail-Closed）**：未配置 `workspaces` 时拒绝全部工作区操作；敏感路径（`~/.ssh/**`、`~/.aws/**`、`.env*`、私钥文件）在双通道均被硬拒绝，且命令输出与 `audit.jsonl` 自动脱敏。
+
+## 开发与验证
+
+```bash
+make vet
+make test
+make swift
+```
+
+重新生成矢量 macOS 应用图标（`AppIcon.icns` + `AppIcon.png`）：
+
+```bash
+swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
+```
+
+更多技术文档请参阅 [架构设计文档（中文）](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md) 与 [v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md)。
+
+## 社区与治理
+
+- [CHANGELOG.md](CHANGELOG.md) — 版本变更记录
+- [贡献指南（中文）](docs/CONTRIBUTING.zh-CN.md) | [Contributing (EN)](CONTRIBUTING.md)
+- [安全策略（中文）](docs/SECURITY.zh-CN.md) | [Security Policy (EN)](SECURITY.md)
+- [LICENSE](LICENSE) — MIT 开源许可证
+
+## 卸载
+
+```bash
+bash scripts/uninstall.sh          # 保留 ~/.config/gdg/policy.yaml
+bash scripts/uninstall.sh --purge  # 一并清理配置与审计日志
+```

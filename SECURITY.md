@@ -1,5 +1,7 @@
 # Security Policy
 
+**English** | [简体中文](docs/SECURITY.zh-CN.md)
+
 ## Supported Versions
 
 | Version | Supported |
