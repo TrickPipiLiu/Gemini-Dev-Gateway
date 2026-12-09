@@ -1,7 +1,7 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.2）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.3）
 
-- **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`）
-- **版本**：`v1.2`（已整合安全攻防与 Go / macOS 落地审查修订，并按 Phase 2 实测结果补充第 10 节）
+- **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
+- **版本**：`v1.3`（已同步 Phase 3 原生双语菜单栏应用、标准 macOS `.app`/`.dmg` 自包含分发与 v0.3.0 安全加固结果）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -297,55 +297,84 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 
 ```text
 Gemini-Dev-Gateway/
-├── DESIGN.md                        # 本架构设计文档（v1.2）
+├── README.md                        # 开源安装、安全信任边界与验证说明
+├── DESIGN.md                        # 本架构设计文档（v1.3）
+├── docs/
+│   └── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
 ├── go.mod
 ├── go.sum
 ├── run-probe.sh                     # 仅开发用：手动起停；launchd 已加载时拒绝启动
 ├── cmd/
 │   └── gdg/
-│       └── main.go                  # 启动入口、HTTPGuard 挂载、/healthz、信号处理与子进程回收
+│       └── main.go                  # 启动入口、版本注入、HTTPGuardDynamic、/healthz、信号处理与子进程回收
+├── configs/
+│   ├── embed.go                     # //go:embed policy.example.yaml（gdg --init-config 零路径依赖）
+│   └── policy.example.yaml          # 开箱即用的默认策略模板（含 workspace_paths_only）
 ├── internal/
 │   ├── config/
-│   │   └── policy.go                # policy.yaml 结构、Fail-Closed 校验、默认值与 fsnotify 热加载
+│   │   ├── policy.go                # policy.yaml 结构、Fail-Closed 校验、默认值与 fsnotify 热加载
+│   │   └── policy_test.go           # 热重载、模式覆盖保留与非法配置单测
 │   ├── security/
-│   │   ├── security.go              # HTTPGuard（Host/Origin/Token）、PathGuard 围栏、hard_deny、密钥脱敏
-│   │   └── ast_allowlist.go         # mvdan.cc/sh 严格 AST 白名单与内核 hard-deny 脚本检查
+│   │   ├── security.go              # HTTPGuardDynamic（Host/Origin/恒定时间 Token/MaxBytesReader）、PathGuard、密钥脱敏
+│   │   ├── ast_allowlist.go         # mvdan.cc/sh 严格 AST 白名单与内核 hard-deny 脚本检查
+│   │   ├── security_test.go
+│   │   └── p0_security_test.go
 │   ├── policy/
-│   │   ├── evaluator.go             # Lane A/B 决策引擎（Exec / Git / Elevated）
-│   │   └── phase2.go                # dev_shell_safe AST 流水线与 dev_fs_edit 评估
+│   │   ├── evaluator.go             # Lane A/B 决策引擎（含 workspace_paths_only 与 grep/rg 模式位豁免）
+│   │   ├── phase2.go                # dev_shell_safe AST 流水线与 dev_fs_edit 评估
+│   │   ├── evaluator_test.go
+│   │   ├── phase2_test.go
+│   │   └── p0_security_test.go
 │   ├── runner/
-│   │   ├── exec.go                  # Direct execve、PATH/环境合成、超时、4KB+12KB 截断
-│   │   ├── fs.go                    # 原子文件写入与唯一匹配 patch
-│   │   └── bg.go                    # PGID 后台进程托管与 1MB 环形日志缓冲
+│   │   ├── exec.go                  # Direct execve、PATH/环境合成、4MB 捕获上限、超时与 4KB+12KB 截断
+│   │   ├── fs.go                    # os.Lstat 防符号链接、5MB 上限、原子写与唯一匹配 patch
+│   │   ├── bg.go                    # PGID 后台进程托管、1MB 环形缓冲与已退出任务自动 GC
+│   │   ├── runner_test.go
+│   │   └── p0_security_test.go
 │   ├── audit/
-│   │   └── logger.go                # 0600 权限 JSONL 审计日志与按大小轮转
+│   │   ├── logger.go                # 0600 权限 JSONL 审计日志、全字段脱敏、单调 Seq 与轮转
+│   │   └── logger_test.go
 │   ├── control/
-│   │   └── server.go                # 仅 Unix Socket（0600）：/v1/status、/v1/mode、/v1/kill-all
+│   │   ├── server.go                # 仅 Unix Socket（0600）：/v1/status（含 version/exe_path/binary_sha256）、/v1/mode、/v1/bg/stop、/v1/kill-all
+│   │   └── server_test.go
 │   └── mcpserver/
-│       └── server.go                # MCP Streamable HTTP 服务端、8 工具注册与注解
-├── configs/
-│   └── policy.example.yaml          # 开箱即用的默认策略模板
+│       ├── server.go                # MCP Streamable HTTP 服务端、8 工具注册与注解
+│       └── server_test.go
 ├── deploy/
 │   └── launchd/
-│       └── com.local.gdg.plist.tmpl # macOS LaunchAgent 模板（含完整 PATH）
+│       └── com.local.gdg.plist.tmpl # 无 UI 纯 CLI 模式的 LaunchAgent 模板
 ├── scripts/
-│   ├── install-launchd.sh           # 编译 + 安装到 ~/.local/bin + 注册/重载 LaunchAgent + healthz 校验
-│   ├── install-menubar.sh          # 菜单栏伴侣端构建安装
+│   ├── build-app.sh                 # 编译 Go+Swift、动态版本打标、由内向外分层签名组装自包含 .app
+│   ├── build-dmg.sh                 # 生成标准拖拽安装镜像 dist/Gemini-Dev-Gateway.dmg
+│   ├── install-menubar.sh           # 停服 + 暂存原子替换安装至 /Applications/Gemini Dev Gateway.app
+│   ├── install-launchd.sh           # 无 UI 纯 CLI 模式安装脚本（~/.local/bin/gdg）
+│   ├── uninstall.sh                 # 清理应用、LaunchAgent 与遗留登录项（支持 --purge）
+│   ├── generate-icon.swift          # 零依赖 CoreGraphics 矢量生成 AppIcon.icns 与 AppIcon.png
 │   ├── mcp_call.py                  # 命令行直调单个 MCP 工具（联调/排障）
 │   └── tool_matrix.py               # 批量跑工具矩阵，用于客户端行为对照
 └── macos/
-    └── GDGMenuBar/                  # SwiftUI MenuBarExtra 伴侣端（Phase 3）
+    └── GDGMenuBar/                  # SwiftUI MenuBarExtra 伴侣端（双语、SHA-256 自动升级收敛、SMAppService 开机自启）
+        ├── Package.swift
+        ├── Resources/
+        │   ├── AppIcon.icns
+        │   └── AppIcon.png
+        └── Sources/GDGMenuBar/
+            ├── GDGMenuBarApp.swift
+            ├── GatewayStore.swift
+            ├── DaemonBootstrapper.swift
+            ├── UnixSocketClient.swift
+            └── L10n.swift
 ```
 
 ---
 
 ## 8. 部署、运维与工作流融合
 
-### 8.1 `launchd` 常驻托管
-- 二进制安装路径：`~/.local/bin/gdg`
-- 配置文件路径：`~/.config/gdg/policy.yaml`（权限 `0600`）
-- 审计与溢出日志：`~/.local/state/gdg/audit.jsonl` 与 `~/.local/state/gdg/logs/`（目录 `0700`、文件 `0600`）
-- 通过 `~/Library/LaunchAgents/com.local.gdg.plist` 配置 `RunAtLoad=true`、`KeepAlive=true` 以及显式 `EnvironmentVariables`（`PATH`、`HOME`），开机无感自启、异常自动拉起。
+### 8.1 标准 macOS 分发与 `launchd` 常驻托管
+- **标准安装路径**：`/Applications/Gemini Dev Gateway.app`（自包含包，内置 `Contents/MacOS/GDGMenuBar`、`Contents/MacOS/gdg`、`Contents/Resources/AppIcon.icns` 与 `policy.example.yaml`），可通过 `dist/Gemini-Dev-Gateway.dmg` 拖拽安装或执行 `scripts/install-menubar.sh` 原子覆盖升级。
+- **零终端首次引导与自动升级收敛**：首次双击启动时，`DaemonBootstrapper` 自动初始化 `~/.config/gdg/policy.yaml`（权限 `0600`）并注册 `~/Library/LaunchAgents/com.local.gdg.plist`（指向包内 `Contents/MacOS/gdg`，`RunAtLoad=true`、`KeepAlive=true`）；后续无论通过 DMG 拖拽还是脚本升级，菜单栏端通过比对 `/v1/status` 返回的 `exe_path` 与 `binary_sha256`（`CryptoKit.SHA256`）自动触发 `launchd` 平滑热切换，杜绝旧 inode 残留。
+- **无 UI 纯 CLI 模式**：如需仅运行守护进程，可使用 `scripts/install-launchd.sh`（安装至 `~/.local/bin/gdg`）或任意目录执行 `gdg --init-config`（基于 `//go:embed` 内嵌模板）。
+- **审计与溢出日志**：`~/.local/state/gdg/audit.jsonl` 与 `~/.local/state/gdg/logs/`（目录 `0700`、文件 `0600`）。
 - **客户端注册方式**：Gemini for Mac 不通过 UI 表单登记本地 MCP，而是读取 `~/.gemini/config/mcp_config.json`，条目形如 `"gdg": {"serverUrl": "http://127.0.0.1:8770/mcp"}`；该文件仅接受回环（loopback）HTTP 地址，且在应用启动时懒加载——**新增或改动条目后必须重启 Gemini 才会生效**，重启后在 MCP 设置里重新拨一次开关以拉取最新的工具清单。
 
 ### 8.2 与现有工具栈及 `local-dev-workflow` 融合
@@ -377,10 +406,12 @@ Gemini-Dev-Gateway/
 
 ---
 
-## 10. Phase 2 落地状态与实测结论
+## 10. v0.3.0（Phase 3 + 安全加固）落地状态与实测结论
 
 ### 10.1 已交付能力
-8 个工具全部上线并经真实客户端调用验证：`gateway_status` / `dev_exec` / `dev_shell_safe` / `dev_git` / `dev_fs_edit` / `dev_bg` / `elevated_exec` / `elevated_git_remote`。另含：launchd 常驻（`SIGKILL` 后由 `KeepAlive` 实测自动拉起）、`policy.yaml` 的 fsnotify 热重载（150 ms 去抖）、Unix Socket 控制面（模式切换与 Kill Switch）、`audit.jsonl` 轮转与溢出日志、菜单栏伴侣端骨架。
+- **8 个正交 MCP 工具全部上线并经实测**：`gateway_status` / `dev_exec` / `dev_shell_safe` / `dev_git` / `dev_fs_edit` / `dev_bg` / `elevated_exec` / `elevated_git_remote`。
+- **安全边界全面加固**：`workspace_paths_only: true` 封堵读文件命令工作区外读取（并针对 `grep`/`rg` 豁免搜索模式位、越界时通过 `RecommendedTool: elevated_exec` 引导人工审批）；`CheckHardDenyScript` 补齐 `rm -rf -- /`、短参粘连路径与变量赋值拦截；`fs.go` 全面使用 `os.Lstat` 防符号链接与 5 MB 写入上限；`HTTPGuardDynamic` 恒定时间鉴权与 `MaxBytesReader`；`audit.Logger` 全字段敏感信息脱敏。
+- **Phase 3 原生 macOS 菜单栏伴侣端完整交付**：支持中英文双态切换（`中 | EN`）、空工作区首次引导卡片、原生 `SMAppService` 开机自启（含 `.requiresApproval` 系统设置跳转）、两步防误触 Kill Switch、独立后台任务停止、Hover 行内复制反馈与标准快捷键（`⌘R`/`⌘,`/`⌘Q`），以及标准 `.app`/`.dmg` 分层签名分发与 SHA-256 自动热切换升级。
 
 ### 10.2 Gemini for Mac 审批行为的实测结论
 第 9 节 Phase 0 遗留的三个问题已有确定性答案：
@@ -392,14 +423,13 @@ Gemini-Dev-Gateway/
 
 因此该不变量由 `internal/mcpserver/server_test.go` 的 `TestMCPToolCatalogAndAnnotations` 以命名约定锁定：`destructiveHint == true` 当且仅当工具名以 `elevated_` 开头；每个工具必须显式设置 `destructiveHint` 与 `openWorldHint`；`readOnlyHint` 仅允许 `gateway_status`；read-only 与 destructive 不得共存。新增 Lane B 工具若漏标，测试会直接失败。
 
-### 10.3 已知缺口与待决策项
-1. **`dev_exec` 的参数路径不受工作区约束**：只有 `cwd` 会做工作区校验，因此 `grep -l root /etc/hosts` 这类调用会在零弹窗下读取工作区外任意当前用户可读文件（命中 `hard_deny_paths` 者除外）。这是当前最大的暴露面；收紧为「只读二进制的路径参数也必须在工作区内」需要以牺牲部分便利性为代价，尚未决策。
-2. **搜索类工具依赖本机安装状态**：`rg` / `fd` / `pnpm` 未在本机安装，对应策略规则暂为惰性；当前搜索能力由 `grep`（`allow_all_subcommands`）与 `find`（禁用 `-exec` / `-execdir` / `-ok` / `-delete` / `-fprint*` / `-fls`）提供。
-3. **裸词 hard-deny 豁免**：不含路径分隔符、且磁盘上并不存在的裸词参数不做 `hard_deny_paths` 匹配（否则 `grep -rn id_rsa .` 的搜索串会被当成路径而误拦）；一旦同名文件真实存在，规则重新生效。含 `*` `?` `[` `]` `{` `}` `!` 的 glob 参数仍然 fail-closed。
-4. **供应链风险不在防护范围**：见 6.1。
+### 10.3 已知边界与演进项
+1. **搜索类工具依赖本机安装状态**：`rg` / `fd` / `pnpm` 按需安装即自动生效；内置 `policy.example.yaml` 已默认配置 `grep`（`workspace_paths_only: true`）与 `find`（`workspace_paths_only: true` + 禁用 `-delete`/`-exec`/`-execdir`/`-ok`/`-okdir`/`-fprint`/`-fprint0`/`-fprintf`/`-fls` 9 个高危参数）。
+2. **裸词 hard-deny 豁免**：不含路径分隔符、且磁盘上并不存在的裸词参数不做 `hard_deny_paths` 匹配（否则 `grep -rn id_rsa .` 的搜索串会被当成路径而误拦）；一旦同名文件真实存在，规则重新生效。含 `*` `?` `[` `]` `{` `}` `!` 的 glob 参数仍然 fail-closed。
+3. **供应链风险不在防护范围**：见 6.1；`README.md` 已明确提示仅将信任的代码仓库目录加入 `workspaces`。
 
 ### 10.4 质量与运维基线
-- 单元测试：`go test ./...` 全绿；语句覆盖率 control 68.9%、mcpserver 64.8%、policy 76.0%、runner 78.0%。`internal/security` 中 `HTTPGuard` 已直接覆盖 100%（Host 白名单含 DNS rebinding 变体、任意 `Origin` 拒绝、Bearer Token 各分支），其余函数经 policy 测试间接覆盖约 70%。
-- `gofmt -l` 与 `go vet` 均无输出。
-- 单实例保障：LaunchAgent `KeepAlive=true`；`run-probe.sh` 在服务已加载时拒绝 `start`，其 `stop` 会先用 `ps` 校验 pid 确实属于 `bin/gdg` 才执行 kill，避免 PID 回收后误杀无关进程。
-- 变更生效方式：仅改策略无需重启（热重载）；二进制变更需重新执行 `scripts/install-launchd.sh`；客户端工具清单变更需重启 Gemini for Mac。
+- **单元测试与静态检查**：`go vet ./...` 零警告；`go test -race ./...` 全部 7 个核心包（`audit`、`config`、`control`、`mcpserver`、`policy`、`runner`、`security`）全绿。
+- **构建与签名**：`swift build -c release` 零警告；`scripts/build-dmg.sh` 由内向外分层签名并通过 `codesign --verify --deep --strict`。
+- **单实例与升级收敛**：LaunchAgent `KeepAlive=true`；`scripts/install-menubar.sh` 采用「先 `bootout` 停服 + 暂存原子替换 + 拉起新版 App」流程，Finder DMG 拖拽覆盖后由 `DaemonBootstrapper` 通过 `CryptoKit.SHA256` 自动检测旧 inode 并平滑重启守护进程。
+- **变更生效方式**：仅改策略无需重启（`fsnotify` 热重载且保留运行时模式覆盖）；二进制更新可通过 DMG 拖拽或 `scripts/install-menubar.sh` 自动生效；客户端工具清单变更需重启 Gemini for Mac。

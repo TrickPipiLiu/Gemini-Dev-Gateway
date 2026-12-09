@@ -1,18 +1,18 @@
 # Gemini Dev Gateway (GDG) 全方位审查修复方案
 
-> **版本**: v1.0  
-> **范围**: Go 网关内核（`cmd/gdg`, `internal/*`）、macOS SwiftUI 伴侣应用（`macos/GDGMenuBar`）、打包与安装脚本（`scripts/*`）、默认策略与文档（`configs/`, `README.md`）  
-> **目标**: 在开源发布前完成 P0 安全边界加固、P1 架构/工程健壮性与 UI 体验收口，并补齐核心单测覆盖。
+> **版本**: v1.1（已全部实施验收，对应提交 `47256fe` / `v0.3.0-47256fe`）  
+> **范围**: Go 网关内核（`cmd/gdg`, `internal/*`）、macOS SwiftUI 伴侣应用（`macos/GDGMenuBar`）、打包与安装脚本（`scripts/*`）、默认策略与文档（`configs/`, `README.md`, `DESIGN.md`）  
+> **状态**: **Batch 1（P0）、Batch 2（P1）、Batch 3（P1/P2）及复审补充项已全部落地并通过 `-race` 与实机验证。**
 
 ---
 
-## 1. 修复总览与分批排期
+## 1. 修复总览与验收状态
 
-| 批次 | 优先级 | 主题 | 核心交付物 |
-| :--- | :--- | :--- | :--- |
-| **Batch 1** | **P0** | 安全边界加固 | 读命令工作区隔离、Hard-Deny AST/短参补强、FS 体积与符号链接防护、HTTP 恒定时间鉴权与请求体限流、审计日志脱敏 |
-| **Batch 2** | **P1** | 架构升级收敛与工程健壮性 | `version`/`binary_sha256` 单一真相与无时钟依赖升级检测、`BGManager` 已退出任务 GC、`UnixSocketClient` `SO_NOSIGPIPE`/错误处理、`audit.Logger` 降级日志、补齐 `config`/`audit` 单测 |
-| **Batch 3** | **P1/P2** | macOS HIG 体验与开源卫生 | 空工作区首次引导卡片、`中 \| EN` 双态语言胶囊、`EventRow` Hover 与行内复制反馈、标准快捷键与版本号展示、开发探针脚本归档 |
+| 批次 | 优先级 | 主题 | 状态 | 核心交付物 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Batch 1** | **P0** | 安全边界加固 | ✅ 已完成 | 读命令工作区隔离（含 `grep`/`rg` 模式位豁免与 `RecommendedTool: elevated_exec`）、Hard-Deny AST/短参/赋值补强、FS 5 MB 上限与符号链接防护、HTTP 恒定时间鉴权与请求体限流、审计日志脱敏 |
+| **Batch 2** | **P1** | 架构升级收敛与工程健壮性 | ✅ 已完成 | `version`/`binary_sha256` 单一真相与 `CryptoKit.SHA256` 无时钟依赖升级检测、`BGManager` 已退出任务 GC、`UnixSocketClient` `SO_NOSIGPIPE`/错误处理、`//go:embed` 内嵌模板、`audit.Logger` 降级日志、补齐 `config`/`audit` 与 P0 安全单测 |
+| **Batch 3** | **P1/P2** | macOS HIG 体验与开源卫生 | ✅ 已完成 | 空工作区首次引导卡片、`中 \| EN` 双态语言胶囊、`EventRow` Hover 与行内复制反馈、`⌘R`/`⌘,`/`⌘Q` 快捷键与版本号诊断栏、`README.md` 信任边界说明 |
 
 ---
 
@@ -123,10 +123,8 @@
 
 ## 5. 验证与发布检查清单
 
-1. **Go 全量测试**：`go test -race -v ./...` 全部 7 个核心包通过（新增 `internal/config` 与 `internal/audit` 测试覆盖）。
-2. **Swift Release 构建与签名**：`swift build -c release` 零警告通过；`bash scripts/build-dmg.sh` 生成自包含 `.app` 与 `.dmg`；`codesign --verify --deep --strict` 校验通过。
-3. **本机升级实测**：在终端执行 `bash scripts/install-menubar.sh`，验证：
-   - `launchctl print gui/$(id -u)/com.local.gdg | grep program` 指向 `/Applications/Gemini Dev Gateway.app/Contents/MacOS/gdg`。
-   - `GET /v1/status` 返回统一 `version` 与 `binary_sha256`，界面底部正确显示版本号。
-   - `dev_exec` 执行 `cat /etc/passwd` 被 `workspace.arg_boundary` 拦截（`HARD_DENY`）。
-4. **规范 Git 提交**：所有测试与实装验证通过后，按 Conventional Commits（中文摘要）分批或合并提交。
+- [x] **Go 全量静态检查与竞态测试**：`go vet ./...` 零警告；`go test -race ./...` 全部 7 个核心包（`audit`、`config`、`control`、`mcpserver`、`policy`、`runner`、`security`）全绿。
+- [x] **Swift Release 构建与分层签名**：`swift build -c release` 零警告；`bash scripts/build-dmg.sh` 产出同步的 `dist/Gemini Dev Gateway.app` 与 `dist/Gemini-Dev-Gateway.dmg`（`v0.3.0-47256fe`）；`codesign --verify --deep --strict` 校验通过。
+- [x] **本机原子升级与 SHA-256 自动热切换实测**：替换 `/Applications/Gemini Dev Gateway.app` 并启动后，`DaemonBootstrapper` 自动检测到包内 `gdg` 哈希变化并重载 `com.local.gdg`，`gateway_status` 确认在线版本 `0.3.0-47256fe`。
+- [x] **策略模板对齐与模式位豁免**：`configs/policy.example.yaml` 已对齐 `grep` 与 `find` 9 项 `deny_flags`；`grep -rn /Users/ .` 正常 `AUTO_ALLOW`，`grep -rn root /etc/passwd` 准确 `HARD_DENY`（附 `RecommendedTool: elevated_exec`）。
+- [x] **规范 Git 提交**：已提交至 `main`（`47256fe`）。
