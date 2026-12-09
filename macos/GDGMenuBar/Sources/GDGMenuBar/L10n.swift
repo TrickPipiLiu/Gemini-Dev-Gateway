@@ -52,10 +52,35 @@ struct L10n {
     var noWorkspacesTitle: String { lang == .zh ? "尚未配置允许的工作区" : "No Workspaces Configured" }
     var noWorkspacesDesc: String {
         lang == .zh
-            ? "当前处于安全拒绝状态。请打开 policy.yaml 并在 workspaces 下添加你的项目目录。"
-            : "Fail-closed mode active. Open policy.yaml and add your project directories under workspaces."
+            ? "当前处于安全拒绝状态。点击右侧按钮添加一个受信任的项目目录即可开始使用。"
+            : "Fail-closed mode active. Add a trusted project folder to get started."
     }
-    var configureNow: String { lang == .zh ? "立即配置" : "Configure" }
+    var configureNow: String { lang == .zh ? "添加目录" : "Add Folder" }
+    var addWorkspaceHelp: String { lang == .zh ? "添加允许的工作区目录" : "Add Workspace Folder" }
+    var removeWorkspaceHelp: String { lang == .zh ? "移除此工作区" : "Remove Workspace" }
+    var openInFinderHelp: String { lang == .zh ? "在 Finder 中打开" : "Reveal in Finder" }
+    var filterAll: String { lang == .zh ? "全部" : "All" }
+    var filterAlerts: String { lang == .zh ? "拦截" : "Alerts" }
+    var noAlerts: String { lang == .zh ? "暂无拦截或审批记录。" : "No blocked or escalated events." }
+    var copyDetails: String { lang == .zh ? "复制详情" : "Copy Details" }
+    var openSpillLog: String { lang == .zh ? "查看完整日志" : "Open Full Log" }
+    var cwdLabel: String { lang == .zh ? "目录" : "CWD" }
+    var viewLogs: String { lang == .zh ? "日志" : "Logs" }
+    var hideLogs: String { lang == .zh ? "收起" : "Hide" }
+    var noLogsYet: String { lang == .zh ? "（暂无输出）" : "(No output yet)" }
+    var settingsMenuHelp: String { lang == .zh ? "更多操作与设置" : "Settings & Actions" }
+    var openAuditLog: String { lang == .zh ? "打开审计日志 (audit.jsonl)" : "Open Audit Log (audit.jsonl)" }
+    var copyMCPConfig: String { lang == .zh ? "复制 Gemini MCP 配置" : "Copy Gemini MCP Config" }
+    var restartGateway: String { lang == .zh ? "重启网关守护进程" : "Restart Gateway Daemon" }
+    var copyDiagnostics: String { lang == .zh ? "复制脱敏诊断报告" : "Copy Diagnostics Report" }
+    var mcpNotConfiguredTitle: String { lang == .zh ? "尚未接入 Gemini for Mac" : "Not Connected to Gemini for Mac" }
+    var mcpNotConfiguredDesc: String {
+        lang == .zh
+            ? "将 GDG 写入 ~/.gemini/config/mcp_config.json 并重启 Gemini 即可生效。"
+            : "Add GDG to ~/.gemini/config/mcp_config.json and restart Gemini."
+    }
+    var copyJSON: String { lang == .zh ? "复制 JSON" : "Copy JSON" }
+    var openConfig: String { lang == .zh ? "打开配置" : "Open File" }
 
     func runningCount(_ count: Int) -> String {
         lang == .zh ? "\(count) 个运行中" : "\(count) running"

@@ -1,6 +1,13 @@
 import SwiftUI
 import AppKit
 
+private enum ActivityFilter: String, CaseIterable, Identifiable {
+    case all
+    case alerts
+
+    var id: String { rawValue }
+}
+
 @main
 struct GDGMenuBarApp: App {
     @StateObject private var store = GatewayStore()
@@ -14,10 +21,9 @@ struct GDGMenuBarApp: App {
         let l10n = L10n(lang: lang)
         MenuBarExtra {
             PopoverView(store: store, langRaw: $langRaw)
-                .frame(width: 360)
+                .frame(width: 376)
         } label: {
-            Image(systemName: store.connected ? store.mode.symbolName : "exclamationmark.shield")
-                .symbolRenderingMode(.hierarchical)
+            Image(nsImage: MenuBarIconRenderer.icon(connected: store.connected, mode: store.mode))
                 .accessibilityLabel(l10n.accessibilityStatus(connected: store.connected, mode: store.mode))
         }
         .menuBarExtraStyle(.window)
@@ -29,6 +35,12 @@ struct PopoverView: View {
     @Binding var langRaw: String
     @State private var killArmed: Bool = false
     @State private var copiedID: String?
+    @State private var copiedBanner: Bool = false
+    @State private var copiedDiag: Bool = false
+    @State private var mcpBannerDismissed: Bool = false
+    @State private var activityFilter: ActivityFilter = .all
+    @State private var expandedEventID: String?
+    @State private var expandedJobID: String?
 
     private var lang: AppLanguage {
         AppLanguage(rawValue: langRaw) ?? .defaultLanguage
@@ -38,170 +50,263 @@ struct PopoverView: View {
         L10n(lang: lang)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(store.connected ? store.mode.badgeColor : Color.gray)
-                    .frame(width: 9, height: 9)
-                Text(l10n.appTitle)
-                    .font(.headline)
-                Spacer()
-                if store.connected {
-                    Text("PID \(store.pid) · \(formatUptime(store.uptimeSec))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(l10n.offline)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.red)
-                }
-                HStack(spacing: 2) {
-                    Button {
-                        langRaw = AppLanguage.zh.rawValue
-                    } label: {
-                        Text("中")
-                            .font(.system(size: 10, weight: lang == .zh ? .semibold : .regular))
-                            .foregroundStyle(lang == .zh ? .primary : .secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(lang == .zh ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+    private var alertCount: Int {
+        store.recentEvents.filter { $0.isAlert }.count
+    }
 
-                    Button {
-                        langRaw = AppLanguage.en.rawValue
-                    } label: {
-                        Text("EN")
-                            .font(.system(size: 10, weight: lang == .en ? .semibold : .regular))
-                            .foregroundStyle(lang == .en ? .primary : .secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(lang == .en ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(2)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-                .help(l10n.switchLangHelp)
-            }
+    private var filteredEvents: [AuditEventDTO] {
+        switch activityFilter {
+        case .all:
+            return Array(store.recentEvents.prefix(15))
+        case .alerts:
+            return Array(store.recentEvents.filter { $0.isAlert }.prefix(15))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            headerSection
 
             if !store.connected {
-                HStack(spacing: 8) {
-                    if let err = store.lastError {
-                        Text(err)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
-                    Button {
-                        store.startGateway()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: store.isBootstrapping ? "hourglass" : "play.fill")
-                            Text(store.isBootstrapping ? l10n.startingGateway : l10n.startGateway)
-                        }
-                        .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(store.isBootstrapping)
-                }
+                offlineSection
             }
 
-            // Mode Card
-            VStack(alignment: .leading, spacing: 8) {
-                Picker("Mode", selection: Binding(
-                    get: { store.mode },
-                    set: { store.setMode($0) }
-                )) {
-                    ForEach(GatewayMode.allCases) { m in
-                        Text(l10n.modeLabel(m)).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(!store.connected)
+            heroModeSection
 
+            if !store.mcpConfigured && !mcpBannerDismissed {
+                mcpOnboardingBanner
+            }
+
+            workspacesSection
+
+            if !store.bgJobs.isEmpty {
+                backgroundJobsSection
+            }
+
+            killSwitchButton
+
+            activitySection
+
+            footerSection
+        }
+        .padding(14)
+        .background(modeShortcutTriggers)
+        .onAppear {
+            store.setPopoverOpen(true)
+        }
+        .onDisappear {
+            killArmed = false
+            store.setPopoverOpen(false)
+        }
+    }
+
+    // MARK: - Header
+
+    private var headerSection: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(store.connected ? store.mode.badgeColor : Color.gray)
+                .frame(width: 8, height: 8)
+            Text(l10n.appTitle)
+                .font(.headline)
+            Spacer()
+            if store.connected {
+                Text(formatUptime(store.uptimeSec))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+            } else {
+                Text(l10n.offline)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.red.opacity(0.12), in: Capsule())
+            }
+            languageToggle
+        }
+    }
+
+    private var languageToggle: some View {
+        HStack(spacing: 2) {
+            Button {
+                langRaw = AppLanguage.zh.rawValue
+            } label: {
+                Text("中")
+                    .font(.system(size: 10, weight: lang == .zh ? .semibold : .regular))
+                    .foregroundStyle(lang == .zh ? .primary : .secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(lang == .zh ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                langRaw = AppLanguage.en.rawValue
+            } label: {
+                Text("EN")
+                    .font(.system(size: 10, weight: lang == .en ? .semibold : .regular))
+                    .foregroundStyle(lang == .en ? .primary : .secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(lang == .en ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .help(l10n.switchLangHelp)
+    }
+
+    // MARK: - Offline Recovery
+
+    private var offlineSection: some View {
+        HStack(spacing: 8) {
+            if let err = store.lastError {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            Button {
+                store.startGateway()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: store.isBootstrapping ? "hourglass" : "play.fill")
+                    Text(store.isBootstrapping ? l10n.startingGateway : l10n.startGateway)
+                }
+                .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(store.isBootstrapping)
+        }
+    }
+
+    // MARK: - Ambient Hero Mode Card
+
+    private var heroModeSection: some View {
+        let tint: Color = store.connected ? store.mode.badgeColor : .gray
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("Mode", selection: Binding(
+                get: { store.mode },
+                set: { store.setMode($0) }
+            )) {
+                ForEach(GatewayMode.allCases) { m in
+                    Text(l10n.modeLabel(m)).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(!store.connected)
+
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: store.mode.symbolName)
+                    .font(.caption)
+                    .foregroundStyle(tint)
+                    .padding(.top, 1)
                 Text(l10n.modeSummary(store.mode))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(store.connected ? tint.opacity(0.09) : Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(store.connected ? tint.opacity(0.28) : Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .animation(.easeInOut(duration: 0.18), value: store.mode)
+    }
 
-            // Active Background Jobs (shown when running)
-            if !store.bgJobs.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(l10n.backgroundJobs)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(l10n.runningCount(store.bgJobs.count))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(store.bgJobs) { job in
-                        HStack(spacing: 8) {
-                            Image(systemName: "terminal")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(job.bin)
-                                    .font(.caption.monospaced())
-                                Text("PID \(job.pid) · \(formatUptime(job.uptime_sec))")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                            Spacer()
-                            Button(l10n.stop) {
-                                store.stopJob(job.job_id)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                    }
+    // Hidden keyboard shortcuts: ⌘1 Auto, ⌘2 Review, ⌘3 Read-Only
+    private var modeShortcutTriggers: some View {
+        HStack {
+            Button("") { if store.connected { store.setMode(.autoDev) } }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("") { if store.connected { store.setMode(.reviewAll) } }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("") { if store.connected { store.setMode(.readOnly) } }
+                .keyboardShortcut("3", modifiers: .command)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: - Gemini MCP Onboarding Banner
+
+    private var mcpOnboardingBanner: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: "link.badge.plus")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.mcpNotConfiguredTitle)
+                        .font(.caption.weight(.semibold))
+                    Text(l10n.mcpNotConfiguredDesc)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(10)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                Spacer(minLength: 2)
+                Button {
+                    mcpBannerDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
             }
 
-            // Two-Step Anti-Misclick Kill Switch
-            Button(role: .destructive) {
-                if killArmed {
-                    killArmed = false
-                    store.killAllAndLock()
-                } else {
-                    killArmed = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                        killArmed = false
+            HStack(spacing: 6) {
+                Button {
+                    copyMCPConfig()
+                    copiedBanner = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copiedBanner = false
                     }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: killArmed ? "exclamationmark.triangle.fill" : "stop.circle")
-                    Text(killArmed ? l10n.killSwitchArmed : l10n.killSwitchIdle)
-                    Spacer()
-                    if store.activeBGJobs > 0 {
-                        Text("\(store.activeBGJobs)")
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Color.red.opacity(0.18), in: Capsule())
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedBanner ? "checkmark" : "doc.on.doc")
+                        Text(copiedBanner ? l10n.copied : l10n.copyJSON)
                     }
+                    .font(.caption2.weight(.medium))
                 }
-                .font(.caption.weight(.medium))
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .tint(.red)
-            .disabled(!store.connected)
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+                .controlSize(.mini)
 
-            // Workspaces Strip or First-Launch Empty-Workspace Onboarding Card
+                Button(l10n.openConfig) {
+                    openGeminiMCPConfig()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(9)
+        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.blue.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Workspaces (Zero-YAML)
+
+    @ViewBuilder
+    private var workspacesSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
             if store.connected && store.workspaces.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -217,8 +322,13 @@ struct PopoverView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 4)
-                    Button(l10n.configureNow) {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: store.policyPath))
+                    Button {
+                        pickAndAddWorkspace()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                            Text(l10n.configureNow)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
@@ -226,139 +336,434 @@ struct PopoverView: View {
                 }
                 .padding(10)
                 .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-            } else if !store.workspaces.isEmpty {
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.orange.opacity(0.25), lineWidth: 1)
+                )
+            } else if !store.workspaces.isEmpty || store.connected {
                 HStack(spacing: 6) {
                     Image(systemName: "folder")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             ForEach(store.workspaces, id: \.self) { ws in
-                                Text(URL(fileURLWithPath: ws).lastPathComponent)
-                                    .font(.caption2.monospaced())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-                                    .help(ws)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Recent Activity Feed
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(l10n.recentActivity)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if copiedID != nil {
-                        Text(l10n.copied)
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                    } else {
-                        Text("\(store.recentEvents.count)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                if store.recentEvents.isEmpty {
-                    Text(l10n.noEvents)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .padding(.vertical, 6)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(store.recentEvents.prefix(10)) { ev in
-                                EventRow(event: ev, l10n: l10n, isCopied: copiedID == ev.id)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        copyEventSummary(ev)
+                                WorkspacePill(
+                                    path: ws,
+                                    l10n: l10n,
+                                    canRemove: store.connected,
+                                    onReveal: {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: ws)])
+                                    },
+                                    onRemove: {
+                                        store.removeWorkspace(path: ws)
                                     }
+                                )
                             }
                         }
                     }
-                    .frame(maxHeight: 190)
+                    if store.connected {
+                        Button {
+                            pickAndAddWorkspace()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .help(l10n.addWorkspaceHelp)
+                    }
                 }
             }
-            .padding(10)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
 
-            // Footer Actions
-            VStack(spacing: 8) {
-                HStack {
-                    Toggle(isOn: Binding(
-                        get: { store.loginItemEnabled },
-                        set: { store.toggleLoginItem($0) }
-                    )) {
-                        Text(l10n.launchAtLogin)
-                            .font(.caption)
+            if let wsErr = store.workspaceError {
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark.octagon.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                    Text(wsErr)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        store.workspaceError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(.secondary)
                     }
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-
-                    if store.loginItemRequiresApproval {
-                        Button(l10n.approveLoginItem) {
-                            DaemonBootstrapper.openLoginItemsSettings()
-                        }
-                        .buttonStyle(.link)
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                    }
-
-                    Spacer()
-
-                    Button(l10n.openPolicy) {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: store.policyPath))
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .keyboardShortcut(",", modifiers: .command)
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+    }
 
-                HStack {
-                    if !store.version.isEmpty {
-                        Text("v\(store.version)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                            .help(store.exePath.isEmpty ? store.version : "\(store.version)\n\(store.exePath)")
+    // MARK: - Background Jobs + Live Logs Drawer
+
+    private var backgroundJobsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(l10n.backgroundJobs)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(l10n.runningCount(store.bgJobs.count))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(store.bgJobs) { job in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "terminal")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(job.bin)
+                                .font(.caption.monospaced())
+                            Text("PID \(job.pid) · \(formatUptime(job.uptime_sec))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Button(expandedJobID == job.job_id ? l10n.hideLogs : l10n.viewLogs) {
+                            if expandedJobID == job.job_id {
+                                expandedJobID = nil
+                            } else {
+                                expandedJobID = job.job_id
+                                store.fetchBGLogs(jobID: job.job_id)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+
+                        Button(l10n.stop) {
+                            if expandedJobID == job.job_id {
+                                expandedJobID = nil
+                            }
+                            store.stopJob(job.job_id)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
 
-                    Spacer()
+                    if expandedJobID == job.job_id {
+                        let logText = store.bgLogsByID[job.job_id] ?? ""
+                        VStack(alignment: .leading, spacing: 4) {
+                            ScrollView {
+                                Text(logText.isEmpty ? l10n.noLogsYet : logText)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(logText.isEmpty ? .tertiary : .primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                            .frame(maxHeight: 110)
 
-                    Button(l10n.refresh) {
-                        store.refresh()
-                    }
-                    .font(.caption)
-                    .keyboardShortcut("r", modifiers: .command)
+                            HStack(spacing: 8) {
+                                Spacer()
+                                Button {
+                                    store.fetchBGLogs(jobID: job.job_id)
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l10n.refresh)
 
-                    Button(l10n.quit) {
-                        NSApplication.shared.terminate(nil)
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(logText, forType: .string)
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l10n.copyDetails)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(6)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .font(.caption)
-                    .keyboardShortcut("q", modifiers: .command)
                 }
             }
         }
-        .padding(14)
-        .onAppear {
-            store.setPopoverOpen(true)
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: - Two-Step Anti-Misclick Kill Switch
+
+    private var killSwitchButton: some View {
+        Button(role: .destructive) {
+            if killArmed {
+                killArmed = false
+                store.killAllAndLock()
+            } else {
+                killArmed = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                    killArmed = false
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: killArmed ? "exclamationmark.triangle.fill" : "stop.circle")
+                Text(killArmed ? l10n.killSwitchArmed : l10n.killSwitchIdle)
+                Spacer()
+                if store.activeBGJobs > 0 {
+                    Text("\(store.activeBGJobs)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.red.opacity(0.18), in: Capsule())
+                }
+            }
+            .font(.caption.weight(.medium))
+            .frame(maxWidth: .infinity)
         }
-        .onDisappear {
-            killArmed = false
-            store.setPopoverOpen(false)
+        .buttonStyle(.bordered)
+        .tint(.red)
+        .disabled(!store.connected)
+    }
+
+    // MARK: - Filterable Recent Activity Feed + Accordion
+
+    private var activitySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(l10n.recentActivity)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if copiedID != nil || copiedDiag {
+                    Text(l10n.copied)
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
+                HStack(spacing: 2) {
+                    filterChip(title: l10n.filterAll, count: nil, filter: .all)
+                    filterChip(title: l10n.filterAlerts, count: alertCount > 0 ? alertCount : nil, filter: .alerts)
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+
+            if filteredEvents.isEmpty {
+                Text(activityFilter == .alerts ? l10n.noAlerts : l10n.noEvents)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(filteredEvents) { ev in
+                            EventRow(
+                                event: ev,
+                                l10n: l10n,
+                                isExpanded: expandedEventID == ev.id,
+                                isCopied: copiedID == ev.id,
+                                onToggleExpand: {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        expandedEventID = (expandedEventID == ev.id) ? nil : ev.id
+                                    }
+                                },
+                                onCopy: {
+                                    copyEventSummary(ev)
+                                },
+                                onOpenSpillLog: { spillPath in
+                                    NSWorkspace.shared.open(URL(fileURLWithPath: spillPath))
+                                }
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 205)
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func filterChip(title: String, count: Int?, filter: ActivityFilter) -> some View {
+        let active = activityFilter == filter
+        return Button {
+            activityFilter = filter
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 10, weight: active ? .semibold : .regular))
+                if let count = count {
+                    Text("\(count)")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 0.5)
+                        .background(Color.orange, in: Capsule())
+                }
+            }
+            .foregroundStyle(active ? .primary : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(active ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Compact Single-Row Footer + Settings Menu
+
+    private var footerSection: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { store.loginItemEnabled },
+                set: { store.toggleLoginItem($0) }
+            )) {
+                Text(l10n.launchAtLogin)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+
+            if store.loginItemRequiresApproval {
+                Button(l10n.approveLoginItem) {
+                    DaemonBootstrapper.openLoginItemsSettings()
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            }
+
+            if !store.version.isEmpty {
+                Text("v\(store.version)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(versionTooltip)
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Button(l10n.openPolicy) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: store.policyPath))
+                }
+                .keyboardShortcut(",", modifiers: .command)
+
+                Button(l10n.openAuditLog) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: store.auditLogPath))
+                }
+
+                Divider()
+
+                Button(l10n.copyMCPConfig) {
+                    copyMCPConfig()
+                }
+
+                Button(l10n.copyDiagnostics) {
+                    copyDiagnostics()
+                }
+
+                Divider()
+
+                Button(l10n.restartGateway) {
+                    store.startGateway()
+                }
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.caption)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(l10n.settingsMenuHelp)
+
+            Button {
+                store.refresh()
+                store.refreshMCPConfigState()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("\(l10n.refresh) (⌘R)")
+            .keyboardShortcut("r", modifiers: .command)
+
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("\(l10n.quit) (⌘Q)")
+            .keyboardShortcut("q", modifiers: .command)
+        }
+    }
+
+    private var versionTooltip: String {
+        var parts = ["v\(store.version)"]
+        if store.pid > 0 { parts.append("PID \(store.pid)") }
+        if !store.exePath.isEmpty { parts.append(store.exePath) }
+        return parts.joined(separator: "\n")
+    }
+
+    // MARK: - Actions
+
+    private func pickAndAddWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = l10n.configureNow
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            store.addWorkspace(path: url.path)
+        }
+    }
+
+    private func copyMCPConfig() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(DaemonBootstrapper.geminiMCPConfigSnippet, forType: .string)
+    }
+
+    private func copyDiagnostics() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(store.buildDiagnosticsReport(), forType: .string)
+        copiedDiag = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            copiedDiag = false
+        }
+    }
+
+    private func openGeminiMCPConfig() {
+        let url = DaemonBootstrapper.geminiMCPConfigFile
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            let parent = url.deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: parent.path) {
+                NSWorkspace.shared.open(parent)
+            } else {
+                NSWorkspace.shared.open(DaemonBootstrapper.homeDir)
+            }
         }
     }
 
     private func copyEventSummary(_ ev: AuditEventDTO) {
-        var parts = ["[\(ev.decision)] \(ev.tool) \(ev.command ?? "")"]
+        var parts = ["[\(ev.decision)] \(ev.tool) \(ev.fullCommand)"]
+        if let cwd = ev.cwd, !cwd.isEmpty { parts.append("cwd=\(cwd)") }
         if let rule = ev.rule_id, !rule.isEmpty { parts.append("rule=\(rule)") }
         if let trace = ev.trace_id, !trace.isEmpty { parts.append("trace=\(trace)") }
         if let reason = ev.reason, !reason.isEmpty { parts.append("reason=\(reason)") }
+        if let err = ev.error, !err.isEmpty { parts.append("error=\(err)") }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(parts.joined(separator: " | "), forType: .string)
         copiedID = ev.id
@@ -376,10 +781,54 @@ struct PopoverView: View {
     }
 }
 
+// MARK: - Workspace Pill
+
+struct WorkspacePill: View {
+    let path: String
+    let l10n: L10n
+    let canRemove: Bool
+    let onReveal: () -> Void
+    let onRemove: () -> Void
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: onReveal) {
+                Text(URL(fileURLWithPath: path).lastPathComponent)
+                    .font(.caption2.monospaced())
+            }
+            .buttonStyle(.plain)
+            .help("\(path)\n\(l10n.openInFinderHelp)")
+
+            if canRemove && isHovering {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(l10n.removeWorkspaceHelp)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(isHovering ? 0.11 : 0.06), in: RoundedRectangle(cornerRadius: 5))
+        .onHover { hovering in
+            isHovering = hovering
+        }
+    }
+}
+
+// MARK: - Activity Event Row (Accordion)
+
 struct EventRow: View {
     let event: AuditEventDTO
     let l10n: L10n
+    let isExpanded: Bool
     let isCopied: Bool
+    let onToggleExpand: () -> Void
+    let onCopy: () -> Void
+    let onOpenSpillLog: (String) -> Void
     @State private var isHovering: Bool = false
 
     var badgeColor: Color {
@@ -398,62 +847,123 @@ struct EventRow: View {
         return ""
     }
 
-    var tooltipText: String {
-        var lines = ["\(event.tool) \(event.command ?? "")"]
-        if let rule = event.rule_id, !rule.isEmpty { lines.append("\(l10n.ruleLabel): \(rule)") }
-        if let reason = event.reason, !reason.isEmpty { lines.append("\(l10n.reasonLabel): \(reason)") }
-        if let trace = event.trace_id, !trace.isEmpty { lines.append("\(l10n.traceLabel): \(trace)") }
-        lines.append(l10n.clickToCopy)
-        return lines.joined(separator: "\n")
-    }
-
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(l10n.shortDecision(event.decision))
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(badgeColor, in: RoundedRectangle(cornerRadius: 4))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(l10n.shortDecision(event.decision))
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(badgeColor, in: RoundedRectangle(cornerRadius: 4))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(event.tool) \(event.command ?? "")")
-                    .font(.caption.monospaced())
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let reason = event.reason, !reason.isEmpty {
-                    Text(reason)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(event.tool) \(event.fullCommand)")
+                        .font(.caption.monospaced())
+                        .lineLimit(isExpanded ? 4 : 1)
+                        .truncationMode(.tail)
+                    if !isExpanded, let reason = event.reason, !reason.isEmpty {
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if isCopied {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                } else {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        if !shortTime.isEmpty {
+                            Text(shortTime)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                        if let ms = event.duration_ms, ms > 0 {
+                            Text("\(ms)ms")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
             }
-            Spacer()
-            if isCopied {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            } else {
-                VStack(alignment: .trailing, spacing: 1) {
-                    if !shortTime.isEmpty {
-                        Text(shortTime)
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onToggleExpand)
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let cwd = event.cwd, !cwd.isEmpty {
+                        detailLine(label: l10n.cwdLabel, value: cwd)
                     }
-                    if let ms = event.duration_ms, ms > 0 {
-                        Text("\(ms)ms")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                    if let rule = event.rule_id, !rule.isEmpty {
+                        detailLine(label: l10n.ruleLabel, value: rule)
                     }
+                    if let reason = event.reason, !reason.isEmpty {
+                        detailLine(label: l10n.reasonLabel, value: reason)
+                    }
+                    if let err = event.error, !err.isEmpty {
+                        detailLine(label: "Error", value: err)
+                    }
+                    if let trace = event.trace_id, !trace.isEmpty {
+                        detailLine(label: l10n.traceLabel, value: trace)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            onCopy()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                                Text(isCopied ? l10n.copied : l10n.copyDetails)
+                            }
+                            .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+
+                        if let spill = event.spill_log, !spill.isEmpty {
+                            Button {
+                                onOpenSpillLog(spill)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "doc.text")
+                                    Text(l10n.openSpillLog)
+                                }
+                                .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.top, 3)
                 }
+                .padding(.leading, 4)
+                .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 3)
-        .background(isHovering ? Color.primary.opacity(0.06) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+        .padding(.horizontal, 5)
+        .padding(.vertical, 4)
+        .background(
+            (isExpanded || isHovering) ? Color.primary.opacity(isExpanded ? 0.08 : 0.05) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
         .onHover { hovering in
             isHovering = hovering
         }
-        .help(tooltipText)
+    }
+
+    private func detailLine(label: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 4) {
+            Text("\(label):")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

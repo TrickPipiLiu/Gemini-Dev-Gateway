@@ -48,17 +48,36 @@ struct AuditEventDTO: Codable, Identifiable {
     let tool: String
     let lane: String
     let command: String?
+    let args: [String]?
+    let cwd: String?
     let decision: String
     let rule_id: String?
     let risk_level: String?
     let reason: String?
+    let error: String?
     let duration_ms: Int64?
+    let spill_log: String?
 
     var id: String {
         if let seq = seq, seq > 0 {
             return "seq-\(seq)"
         }
         return "\(timestamp)-\(tool)-\(command ?? "")-\(trace_id ?? "")"
+    }
+
+    var isAlert: Bool {
+        decision != "AUTO_ALLOW"
+    }
+
+    var fullCommand: String {
+        var parts: [String] = []
+        if let cmd = command, !cmd.isEmpty {
+            parts.append(cmd)
+        }
+        if let args = args, !args.isEmpty {
+            parts.append(contentsOf: args)
+        }
+        return parts.joined(separator: " ")
     }
 }
 
@@ -71,6 +90,16 @@ struct BGJobDTO: Codable, Identifiable {
     let uptime_sec: Int64
 
     var id: String { job_id }
+}
+
+struct BGLogsDTO: Codable {
+    let job: BGJobDTO
+    let logs: String
+    let overflow: Bool
+}
+
+struct WorkspaceMutationDTO: Codable {
+    let workspaces: [String]
 }
 
 struct GatewayStatusDTO: Codable {
@@ -97,14 +126,18 @@ final class GatewayStore: ObservableObject {
     @Published var pid: Int = 0
     @Published var uptimeSec: Int64 = 0
     @Published var policyPath: String = NSString(string: "~/.config/gdg/policy.yaml").expandingTildeInPath
+    @Published var auditLogPath: String = NSString(string: "~/.local/state/gdg/audit.jsonl").expandingTildeInPath
     @Published var workspaces: [String] = []
     @Published var activeBGJobs: Int = 0
     @Published var bgJobs: [BGJobDTO] = []
+    @Published var bgLogsByID: [String: String] = [:]
     @Published var recentEvents: [AuditEventDTO] = []
     @Published var lastError: String?
+    @Published var workspaceError: String?
     @Published var isBootstrapping: Bool = false
     @Published var loginItemEnabled: Bool = false
     @Published var loginItemRequiresApproval: Bool = false
+    @Published var mcpConfigured: Bool = true
 
     private let client: UnixSocketClient
     private var timer: Timer?
@@ -117,6 +150,7 @@ final class GatewayStore: ObservableObject {
         let sockPath = NSString(string: "~/.local/run/gdg.sock").expandingTildeInPath
         self.client = UnixSocketClient(socketPath: sockPath)
         refreshLoginItemState()
+        refreshMCPConfigState()
         refresh()
         rescheduleTimer()
     }
@@ -126,9 +160,14 @@ final class GatewayStore: ObservableObject {
         isPopoverOpen = open
         if open {
             refreshLoginItemState()
+            refreshMCPConfigState()
             refresh()
         }
         rescheduleTimer()
+    }
+
+    func refreshMCPConfigState() {
+        mcpConfigured = DaemonBootstrapper.isGeminiMCPConfigured()
     }
 
     func refreshLoginItemState() {
@@ -166,7 +205,7 @@ final class GatewayStore: ObservableObject {
                 let status = try JSONDecoder().decode(GatewayStatusDTO.self, from: data)
                 if Task.isCancelled { return }
                 await MainActor.run {
-                    // Discard stale poll if a mutation (setMode / killAll / stopJob) occurred in-flight.
+                    // Discard stale poll if a mutation occurred in-flight.
                     guard self.stateVersion == expectedVersion else { return }
                     self.connected = true
                     self.version = status.version ?? ""
@@ -176,6 +215,9 @@ final class GatewayStore: ObservableObject {
                     self.uptimeSec = status.uptime_sec
                     if !status.policy_path.isEmpty {
                         self.policyPath = status.policy_path
+                    }
+                    if !status.audit_log_path.isEmpty {
+                        self.auditLogPath = status.audit_log_path
                     }
                     self.workspaces = status.workspaces
                     self.activeBGJobs = status.active_bg_jobs
@@ -258,6 +300,55 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    func addWorkspace(path: String) {
+        mutateWorkspace(action: "add", path: path)
+    }
+
+    func removeWorkspace(path: String) {
+        mutateWorkspace(action: "remove", path: path)
+    }
+
+    private func mutateWorkspace(action: String, path: String) {
+        stateVersion &+= 1
+        workspaceError = nil
+        let client = self.client
+        Task.detached(priority: .userInitiated) {
+            do {
+                let body = try JSONEncoder().encode(["action": action, "path": path])
+                let data = try client.request(method: "POST", path: "/v1/workspaces", body: body)
+                let resp = try JSONDecoder().decode(WorkspaceMutationDTO.self, from: data)
+                await MainActor.run {
+                    self.workspaces = resp.workspaces
+                    self.workspaceError = nil
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.workspaceError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func fetchBGLogs(jobID: String, tail: Int = 30) {
+        let client = self.client
+        let encodedID = jobID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? jobID
+        let path = "/v1/bg/logs?job_id=\(encodedID)&tail=\(tail)"
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try client.request(method: "GET", path: path)
+                let resp = try JSONDecoder().decode(BGLogsDTO.self, from: data)
+                await MainActor.run {
+                    self.bgLogsByID[jobID] = resp.logs
+                }
+            } catch {
+                await MainActor.run {
+                    self.bgLogsByID[jobID] = "Error loading logs: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     func stopJob(_ jobID: String) {
         stateVersion &+= 1
         let client = self.client
@@ -266,6 +357,7 @@ final class GatewayStore: ObservableObject {
                 let body = try JSONEncoder().encode(["job_id": jobID])
                 _ = try client.request(method: "POST", path: "/v1/bg/stop", body: body)
                 await MainActor.run {
+                    self.bgLogsByID.removeValue(forKey: jobID)
                     self.lastError = nil
                     self.refresh()
                 }
@@ -287,6 +379,7 @@ final class GatewayStore: ObservableObject {
                     self.mode = .readOnly
                     self.activeBGJobs = 0
                     self.bgJobs = []
+                    self.bgLogsByID.removeAll()
                     self.lastError = nil
                     self.refresh()
                 }
@@ -296,5 +389,32 @@ final class GatewayStore: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Generates a sanitized diagnostics summary suitable for issue reports (no usernames, paths, or secrets).
+    func buildDiagnosticsReport() -> String {
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let alertEvents = recentEvents.filter { $0.isAlert }
+        let alertRules = Array(Set(alertEvents.compactMap { $0.rule_id })).sorted()
+        let loginState: String = loginItemEnabled ? "enabled" : (loginItemRequiresApproval ? "requires_approval" : "disabled")
+
+        var lines: [String] = [
+            "Gemini Dev Gateway Diagnostics (Sanitized)",
+            "------------------------------------------",
+            "App Version: \(version.isEmpty ? "unknown" : version)",
+            "macOS: \(osVer)",
+            "Connected: \(connected)",
+            "Mode: \(mode.rawValue)",
+            "Uptime: \(uptimeSec)s",
+            "Workspaces Configured: \(workspaces.count)",
+            "Active Background Jobs: \(activeBGJobs)",
+            "Gemini MCP Config Detected: \(mcpConfigured)",
+            "Launch at Login: \(loginState)",
+            "Recent Events (window): \(recentEvents.count) (alerts: \(alertEvents.count))"
+        ]
+        if !alertRules.isEmpty {
+            lines.append("Recent Alert Rules: \(alertRules.joined(separator: ", "))")
+        }
+        return lines.joined(separator: "\n")
     }
 }

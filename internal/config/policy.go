@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -225,6 +226,7 @@ func validate(p *Policy) error {
 // Store holds the active Policy atomically and supports fsnotify hot-reload.
 type Store struct {
 	path         string
+	writeMu      sync.Mutex
 	current      atomic.Pointer[Policy]
 	generation   atomic.Uint64
 	overrideMode atomic.Pointer[Mode]
@@ -280,6 +282,162 @@ func (s *Store) SetMode(mode Mode) error {
 	s.current.Store(&next)
 	s.generation.Add(1)
 	return nil
+}
+
+// UpdateWorkspaces atomically adds or removes a directory in the on-disk policy.yaml
+// while preserving existing YAML comments/formatting, then reloads the in-memory policy immediately.
+func (s *Store) UpdateWorkspaces(action, targetPath string) ([]string, error) {
+	if s.path == "" {
+		return nil, errors.New("policy store has no backing file")
+	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action != "add" && action != "remove" {
+		return nil, fmt.Errorf("invalid action %q (expected add or remove)", action)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return nil, fmt.Errorf("read policy file: %w", err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("parse policy yaml: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("policy yaml root must be a mapping")
+	}
+	root := doc.Content[0]
+
+	var wsSeq *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "workspaces" {
+			wsSeq = root.Content[i+1]
+			break
+		}
+	}
+	if wsSeq == nil {
+		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "workspaces"}
+		wsSeq = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		root.Content = append(root.Content, keyNode, wsSeq)
+	} else if wsSeq.Kind != yaml.SequenceNode {
+		wsSeq.Kind = yaml.SequenceNode
+		wsSeq.Tag = "!!seq"
+		wsSeq.Value = ""
+		wsSeq.Content = nil
+	}
+
+	normTarget := normalizeWorkspaceForCompare(targetPath)
+	switch action {
+	case "add":
+		exists := false
+		for _, item := range wsSeq.Content {
+			if normalizeWorkspaceForCompare(item.Value) == normTarget {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			display := collapseHome(targetPath)
+			wsSeq.Content = append(wsSeq.Content, &yaml.Node{
+				Kind:  yaml.ScalarNode,
+				Tag:   "!!str",
+				Value: display,
+			})
+		}
+	case "remove":
+		filtered := make([]*yaml.Node, 0, len(wsSeq.Content))
+		for _, item := range wsSeq.Content {
+			if normalizeWorkspaceForCompare(item.Value) == normTarget {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		wsSeq.Content = filtered
+	}
+
+	var out strings.Builder
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, fmt.Errorf("encode policy yaml: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("close yaml encoder: %w", err)
+	}
+	encoded := []byte(out.String())
+
+	// Validate before replacing on disk.
+	p, err := Parse(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("validate updated policy: %w", err)
+	}
+
+	dir := filepath.Dir(s.path)
+	tmp, err := os.CreateTemp(dir, ".policy-*.yaml.tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create temp policy file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("write temp policy: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("sync temp policy: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("chmod temp policy: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close temp policy: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return nil, fmt.Errorf("atomic rename policy: %w", err)
+	}
+	cleanup = false
+
+	if ov := s.overrideMode.Load(); ov != nil {
+		p.Mode = *ov
+	}
+	s.current.Store(p)
+	s.generation.Add(1)
+	return p.Workspaces, nil
+}
+
+func normalizeWorkspaceForCompare(p string) string {
+	expanded := ExpandHome(strings.TrimSpace(p))
+	if expanded == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(expanded); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(expanded)
+}
+
+func collapseHome(p string) string {
+	cleaned := filepath.Clean(ExpandHome(strings.TrimSpace(p)))
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return cleaned
+	}
+	home = filepath.Clean(home)
+	if strings.HasPrefix(cleaned, home+string(os.PathSeparator)) {
+		return "~/" + strings.TrimPrefix(cleaned, home+string(os.PathSeparator))
+	}
+	return cleaned
 }
 
 // Watch reloads the policy file on write/create/rename events with debounce.

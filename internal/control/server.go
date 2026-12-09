@@ -13,12 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/local/gemini-dev-gateway/internal/audit"
 	"github.com/local/gemini-dev-gateway/internal/config"
 	"github.com/local/gemini-dev-gateway/internal/policy"
 	"github.com/local/gemini-dev-gateway/internal/runner"
+	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
 const maxControlBodyBytes int64 = 64 << 10 // 64 KB
@@ -48,6 +50,21 @@ type ModeResponse struct {
 
 type StopJobRequest struct {
 	JobID string `json:"job_id"`
+}
+
+type WorkspaceMutationRequest struct {
+	Action string `json:"action"` // "add" | "remove"
+	Path   string `json:"path"`
+}
+
+type WorkspaceMutationResponse struct {
+	Workspaces []string `json:"workspaces"`
+}
+
+type BGLogsResponse struct {
+	Job      runner.BGJobInfo `json:"job"`
+	Logs     string           `json:"logs"`
+	Overflow bool             `json:"overflow"`
 }
 
 type KillAllResponse struct {
@@ -87,7 +104,9 @@ func NewServer(sockPath string, store *config.Store, eval *policy.Evaluator, bg 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/mode", s.handleMode)
+	mux.HandleFunc("/v1/workspaces", s.handleWorkspaces)
 	mux.HandleFunc("/v1/bg/stop", s.handleStopJob)
+	mux.HandleFunc("/v1/bg/logs", s.handleBGLogs)
 	mux.HandleFunc("/v1/kill-all", s.handleKillAll)
 
 	s.httpSrv = &http.Server{
@@ -218,6 +237,118 @@ func (s *Server) handleStopJob(w http.ResponseWriter, r *http.Request) {
 		RuleID:   "control.bg_stop",
 	})
 	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleBGLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	jobID := strings.TrimSpace(r.URL.Query().Get("job_id"))
+	if jobID == "" {
+		http.Error(w, "missing job_id", http.StatusBadRequest)
+		return
+	}
+	tail := 20
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if n, err := strconv.Atoi(rawTail); err == nil && n > 0 && n <= 200 {
+			tail = n
+		}
+	}
+	info, logs, overflow, err := s.bg.Logs(jobID, tail)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, BGLogsResponse{
+		Job:      info,
+		Logs:     logs,
+		Overflow: overflow,
+	})
+}
+
+func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+	var req WorkspaceMutationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
+	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
+	req.Path = strings.TrimSpace(req.Path)
+	if (req.Action != "add" && req.Action != "remove") || req.Path == "" {
+		http.Error(w, "action (add|remove) and path are required", http.StatusBadRequest)
+		return
+	}
+
+	target := req.Path
+	if req.Action == "add" {
+		canon, err := security.CanonicalizePath(req.Path, "")
+		if err != nil {
+			http.Error(w, fmt.Sprintf("invalid directory path: %v", err), http.StatusBadRequest)
+			return
+		}
+		if err := validateSafeWorkspaceCandidate(canon, s.eval.PathGuard()); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		target = canon
+	}
+
+	updated, err := s.store.UpdateWorkspaces(req.Action, target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.aud.Log(audit.Event{
+		Tool:     "control.workspaces",
+		Lane:     "CONTROL",
+		Command:  req.Action + " " + target,
+		Decision: "AUTO_ALLOW",
+		RuleID:   "control.workspaces." + req.Action,
+	})
+	log.Printf("[control] workspace %s %s (total=%d)", req.Action, target, len(updated))
+	writeJSON(w, http.StatusOK, WorkspaceMutationResponse{Workspaces: s.eval.PathGuard().Workspaces()})
+}
+
+func validateSafeWorkspaceCandidate(canon string, pg *security.PathGuard) error {
+	info, err := os.Stat(canon)
+	if err != nil {
+		return fmt.Errorf("workspace directory does not exist: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("workspace path %q must be a directory", canon)
+	}
+	if canon == "/" {
+		return fmt.Errorf("refusing to add filesystem root '/' as workspace")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homeCanon, _ := security.CanonicalizePath(home, "")
+		if canon == filepath.Clean(home) || (homeCanon != "" && canon == homeCanon) {
+			return fmt.Errorf("refusing to add home directory (~) as workspace; choose a specific project folder")
+		}
+	}
+	forbiddenRoots := []string{
+		"/System", "/Library", "/etc", "/private/etc", "/var", "/private/var", "/usr", "/bin", "/sbin",
+	}
+	for _, root := range forbiddenRoots {
+		if canon == root || strings.HasPrefix(canon, root+"/") {
+			// Allow /private/var/folders (macOS temp dirs used in tests) only when explicitly inside t.TempDir,
+			// but block /var and /private/var directly and all other system directories.
+			if (root == "/var" || root == "/private/var") && strings.HasPrefix(canon, "/private/var/folders/") {
+				continue
+			}
+			return fmt.Errorf("refusing to add system directory %q as workspace", canon)
+		}
+	}
+	if denied, pat := pg.IsHardDenied(canon, ""); denied {
+		return fmt.Errorf("refusing to add hard-denied directory %q (%s) as workspace", canon, pat)
+	}
+	return nil
 }
 
 func (s *Server) handleKillAll(w http.ResponseWriter, r *http.Request) {

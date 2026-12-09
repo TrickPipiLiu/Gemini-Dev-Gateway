@@ -29,6 +29,28 @@ enum DaemonBootstrapper {
         launchAgentsDir.appendingPathComponent("\(label).plist")
     }
 
+    static var geminiMCPConfigFile: URL {
+        homeDir.appendingPathComponent(".gemini/config/mcp_config.json")
+    }
+
+    static let geminiMCPConfigSnippet = """
+    {
+      "mcpServers": {
+        "gdg": {
+          "serverUrl": "http://127.0.0.1:8770/mcp"
+        }
+      }
+    }
+    """
+
+    /// Read-only check whether ~/.gemini/config/mcp_config.json references the local GDG endpoint.
+    static func isGeminiMCPConfigured() -> Bool {
+        guard let raw = try? String(contentsOf: geminiMCPConfigFile, encoding: .utf8) else {
+            return false
+        }
+        return raw.contains("127.0.0.1:8770/mcp") || raw.contains("localhost:8770/mcp")
+    }
+
     /// Resolves the bundled `gdg` daemon binary inside `Gemini Dev Gateway.app/Contents/MacOS/gdg`,
     /// falling back to `~/.local/bin/gdg` when running from `swift run`.
     static func resolveDaemonBinary() -> URL? {
