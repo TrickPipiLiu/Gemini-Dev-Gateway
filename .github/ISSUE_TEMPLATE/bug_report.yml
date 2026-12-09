@@ -1,23 +1,23 @@
-name: Bug Report
-description: Report a bug in the GDG daemon, policy engine, or macOS menu bar app.
+name: 问题反馈（Bug Report）
+description: 反馈 GDG 守护进程、策略引擎或 macOS 菜单栏应用的缺陷。
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Please do **not** report security vulnerabilities here. Use [GitHub Security Advisories](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/security/advisories/new) instead.
+        安全漏洞请**不要**提交公开 Issue，请改用 [GitHub Security Advisories](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/security/advisories/new) 私密通道。
   - type: textarea
     id: description
     attributes:
-      label: Description
-      description: What happened vs. what you expected?
+      label: 问题描述
+      description: 实际表现是什么？预期行为是什么？
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to Reproduce
+      label: 复现步骤
       placeholder: |
         1. ...
         2. ...
@@ -26,8 +26,8 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Sanitized Diagnostics Report
-      description: Paste the output of Menu Bar -> Settings (⚙) -> Copy Diagnostics Report.
+      label: 脱敏诊断报告
+      description: 可直接粘贴菜单栏「设置 ⚙ -> 复制脱敏诊断报告」生成的输出。
       render: text
     validations:
       required: false

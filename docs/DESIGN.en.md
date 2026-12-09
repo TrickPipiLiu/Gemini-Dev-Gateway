@@ -1,6 +1,6 @@
 # Gemini Dev Gateway (GDG) Architecture Design (v1.4)
 
-**English** | [简体中文](../DESIGN.md)
+[简体中文](../DESIGN.md) | **English**
 
 - **Project**: `gemini-dev-gateway` (Daemon binary: `gdg`, macOS App: `Gemini Dev Gateway.app`)
 - **Version**: `v1.4` (Aligned with v0.4.0: Zero-YAML workspace management, native macOS menu bar UI/UX upgrade, background live logs drawer, and P0/P1 security hardening)

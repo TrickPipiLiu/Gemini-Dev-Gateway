@@ -1,36 +1,36 @@
-# Security Policy
+# 安全策略
 
-**English** | [简体中文](docs/SECURITY.zh-CN.md)
+**简体中文** | [English](docs/SECURITY.en.md)
 
-## Supported Versions
+## 支持的版本
 
-| Version | Supported |
+| 版本 | 是否支持安全更新 |
 | :--- | :--- |
-| `0.4.x` | Yes |
-| `< 0.4.0` | No (please upgrade to the latest release) |
+| `0.4.x` | 是 |
+| `< 0.4.0` | 否（请升级至最新版本） |
 
-## Security Model & Trust Boundary
+## 安全模型与信任边界
 
-Gemini Dev Gateway (GDG) is a local application-layer MCP policy gateway for macOS (`127.0.0.1:8770/mcp`) with a `0600` Unix Domain Socket control plane (`~/.local/run/gdg.sock`).
+Gemini Dev Gateway (GDG) 是面向 macOS 的本地应用层 MCP 策略网关（`127.0.0.1:8770/mcp`），控制面严格限定于权限为 `0600` 的本地 Unix Domain Socket（`~/.local/run/gdg.sock`）。
 
-- **In Scope**:
-  - Policy bypasses in `internal/policy` or `internal/security` (e.g., escaping `workspaces`, bypassing `workspace_paths_only`, bypassing `hard_deny_paths`, AST allowlist/hard-deny bypasses, or symlink escapes in `dev_fs_edit`).
-  - Local HTTP/CSRF/Origin/Host/Bearer authentication bypasses on `127.0.0.1:8770/mcp`.
-  - Exposure of local control-plane mutations (`/v1/workspaces`, `/v1/mode`, `/v1/kill-all`, `/v1/bg/logs`) outside the `0600` UDS.
-  - Secret redaction leaks in tool output or `~/.local/state/gdg/audit.jsonl`.
-- **Out of Scope**:
-  - Malicious build scripts or third-party package hooks executed inside a workspace explicitly trusted by the user (e.g., `go test`, `npm`/`pnpm` scripts, `swift test`). Only add trusted project directories under `workspaces`.
+- **防护范围内（In Scope）**：
+  - `internal/policy` 或 `internal/security` 中的策略绕过（如逃逸 `workspaces`、绕过 `workspace_paths_only`、`hard_deny_paths`、AST 白名单/硬拒绝规则，或 `dev_fs_edit` 中的符号链接逃逸）。
+  - `127.0.0.1:8770/mcp` 上的本地 HTTP/CSRF/Origin/Host/Bearer 鉴权绕过。
+  - 本地控制面变更端点（`/v1/workspaces`、`/v1/mode`、`/v1/kill-all`、`/v1/bg/logs`）泄露到 `0600` UDS 之外。
+  - 工具输出或 `~/.local/state/gdg/audit.jsonl` 中的密钥脱敏遗漏。
+- **防护范围外（Out of Scope）**：
+  - 用户显式信任的工作区内，由构建脚本或第三方依赖包钩子主动发起的供应链攻击（如 `go test`、`npm`/`pnpm` 脚本、`swift test`）。请仅将受信任的项目目录加入 `workspaces`。
 
-## Reporting a Vulnerability
+## 漏洞披露方式
 
-Please **do not** open a public GitHub issue for security vulnerabilities.
+请**不要**通过公开 GitHub Issue 提交安全漏洞。
 
-Instead, report vulnerabilities privately via **GitHub Security Advisories** on this repository:
+请通过本仓库的 **GitHub Security Advisories** 私密通道提交：
 `https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/security/advisories/new`
 
-Include:
-- A clear description of the vulnerability and affected component/file.
-- Minimal reproduction steps or a failing Go test case.
-- Your sanitized diagnostics output (via **Settings -> Copy Diagnostics Report** in the menu bar app, if applicable).
+提交时请尽量附带：
+- 漏洞描述及受影响的模块/文件；
+- 最小复现步骤或失败的 Go 单元测试用例；
+- 脱敏诊断信息（可通过菜单栏 **设置 ⚙ -> 复制脱敏诊断报告** 一键获取）。
 
-We aim to acknowledge reports within 48 hours and coordinate a fix before public disclosure.
+我们力争在 48 小时内响应并协同修复，再择机公开披露。

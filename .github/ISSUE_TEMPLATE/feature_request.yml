@@ -1,19 +1,19 @@
-name: Feature Request
-description: Suggest a new policy rule, MCP capability, or macOS UI improvement.
+name: 功能建议（Feature Request）
+description: 提议新的策略规则、MCP 能力或 macOS 菜单栏交互优化。
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: Problem or Use Case
-      description: Describe the workflow gap or friction you are trying to solve.
+      label: 使用场景与痛点
+      description: 描述你希望解决的工作流痛点或能力缺口。
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed Solution
-      description: How should this work while preserving GDG's fail-closed security model?
+      label: 期望方案
+      description: 希望如何设计并同时保持 GDG 的 Fail-Closed 安全模型？
     validations:
       required: true

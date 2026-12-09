@@ -1,0 +1,111 @@
+# Gemini Dev Gateway (GDG)
+
+[简体中文](README.md) | **English**
+
+[![CI](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TrickPipiLiu/Gemini-Dev-Gateway)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: macOS 13+](https://img.shields.io/badge/Platform-macOS%2013%2B-lightgrey.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
+
+A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftUI menu bar companion for **Gemini for Mac**. Routine development commands inside configured workspaces execute silently (`AUTO_ALLOW`), high-risk or remote-mutating actions trigger native human approval cards (`ESCALATION_REQUIRED`), and dangerous or secret-access operations are blocked by a deterministic Go security kernel (`HARD_DENY`).
+
+## Key Features
+
+- **Dual-Lane MCP Policy Gateway**: 8 orthogonal tools split cleanly across Lane A (`destructiveHint: false` for zero-prompt dev workflows) and Lane B (`destructiveHint: true` for native human approval cards).
+- **Deterministic Security Kernel**:
+  - `workspace_paths_only` boundary enforcement on read/search tools (`cat`, `ls`, `head`, `tail`, `wc`, `find`, `grep`, `rg`, `fd`) with pattern-position awareness for `grep`/`rg`.
+  - Bash AST allowlist (`mvdan.cc/sh/v3`) for `dev_shell_safe` and kernel hard-deny AST checks for `elevated_exec` (blocks `sudo`, `rm -rf -- /`, glued short-flag paths, and secret assignments).
+  - Symlink-safe atomic file editing (`os.Lstat`, 5 MB write cap), constant-time Bearer token auth, HTTP/UDS `MaxBytesReader`, and automatic secret redaction in both command output and `audit.jsonl`.
+- **Native macOS Menu Bar App (`Gemini Dev Gateway.app`)**:
+  - Self-contained `.app` bundle (embeds `GDGMenuBar`, `gdg` daemon, custom vector `AppIcon.icns`, and `policy.example.yaml`) distributed via a standard drag-to-Applications `.dmg`.
+  - Zero-terminal first-launch bootstrap, native `SMAppService` Launch at Login toggle, SHA-256 automatic daemon upgrade convergence, and custom 18pt CoreGraphics monochrome template menu bar icon with state badges.
+  - Zero-YAML workspace management (`+` native folder picker, reveal in Finder, hover remove) backed by comment-preserving atomic `policy.yaml` updates, semantic ambient Mode Card (`⌘1`/`⌘2`/`⌘3`), filterable (`All`/`Alerts`) Accordion activity feed, background job live tail logs drawer, read-only Gemini MCP config detection banner, bilingual **中文 / EN** switcher, two-step Kill Switch, and one-click sanitized diagnostics report.
+
+## macOS Installation
+
+### Option 1: DMG Installer (Recommended)
+
+1. Download from [Releases](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases) (or build locally via `make dmg`) `Gemini-Dev-Gateway.dmg`.
+2. Open the DMG and drag **Gemini Dev Gateway.app** into **Applications**.
+3. Launch **Gemini Dev Gateway** from `/Applications`. On first launch it automatically:
+   - Initializes `~/.config/gdg/policy.yaml` from the bundled template if missing.
+   - Registers and starts the embedded `gdg` daemon as a user `LaunchAgent` (`com.local.gdg`).
+4. Add your trusted project directories via the menu bar `+` folder picker (or edit `workspaces:` in `~/.config/gdg/policy.yaml`; fail-closed by default).
+
+> **Gatekeeper note (unsigned / ad-hoc builds)**: If macOS blocks a downloaded unsigned DMG/app with a Gatekeeper warning, clear the quarantine attribute before opening:
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/Gemini Dev Gateway.app"
+> ```
+
+### Option 2: Build & Install Locally from Source
+
+```bash
+make install
+```
+
+For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
+
+```bash
+GDG_VERSION=0.4.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+```
+
+### Option 3: Headless CLI-Only LaunchAgent (No Menu Bar App)
+
+```bash
+bash scripts/install-launchd.sh
+```
+
+You can also initialize `~/.config/gdg/policy.yaml` from any directory using the embedded template (`//go:embed`):
+
+```bash
+gdg --init-config
+```
+
+## Connecting Gemini for Mac
+
+Add `gdg` to `~/.gemini/config/mcp_config.json` and restart Gemini for Mac:
+
+```json
+{
+  "mcpServers": {
+    "gdg": {
+      "serverUrl": "http://127.0.0.1:8770/mcp"
+    }
+  }
+}
+```
+
+## Security & Trust Model
+
+- **Workspace Trust Boundary**: Auto-approved build/test toolchains (`go test`, `npm`/`pnpm` scripts, `swift build`, `dotnet test`) execute code inside the repository being built. Only add trusted project directories under `workspaces:` in `~/.config/gdg/policy.yaml` — never add your entire home directory (`~`) or untrusted download folders.
+- **Fail-Closed Defaults**: Empty `workspaces` blocks all workspace operations until configured; secrets (`~/.ssh/**`, `~/.aws/**`, `.env*`, private keys) are hard-denied across both lanes and automatically redacted from command output and `audit.jsonl`.
+
+## Development & Verification
+
+```bash
+make vet
+make test
+make swift
+```
+
+Regenerate the vector macOS app icon (`AppIcon.icns` + `AppIcon.png`):
+
+```bash
+swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
+```
+
+See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, and [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification.
+
+## Community & Governance
+
+- [CHANGELOG.md](CHANGELOG.md) — Release history
+- [Contributing (EN)](docs/CONTRIBUTING.en.md) ([简体中文](CONTRIBUTING.md)) — Development setup and security invariants
+- [Security Policy (EN)](docs/SECURITY.en.md) ([简体中文](SECURITY.md)) — Threat model and vulnerability disclosure policy
+- [LICENSE](LICENSE) — MIT License
+
+## Uninstall
+
+```bash
+bash scripts/uninstall.sh          # Preserves ~/.config/gdg/policy.yaml
+bash scripts/uninstall.sh --purge  # Removes config and logs as well
+```
