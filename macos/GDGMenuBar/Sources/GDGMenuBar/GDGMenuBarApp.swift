@@ -722,6 +722,8 @@ struct PopoverView: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
+        panel.title = l10n.addWorkspaceHelp
+        panel.message = l10n.addWorkspaceMessage
         panel.prompt = l10n.configureNow
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {

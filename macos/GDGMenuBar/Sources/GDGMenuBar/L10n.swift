@@ -57,6 +57,11 @@ struct L10n {
     }
     var configureNow: String { lang == .zh ? "添加目录" : "Add Folder" }
     var addWorkspaceHelp: String { lang == .zh ? "添加允许的工作区目录" : "Add Workspace Folder" }
+    var addWorkspaceMessage: String {
+        lang == .zh
+            ? "请选择受信任的项目目录，GDG 将允许在其中自动执行白名单研发命令。"
+            : "Choose a trusted project folder where allowlisted dev commands can run."
+    }
     var removeWorkspaceHelp: String { lang == .zh ? "移除此工作区" : "Remove Workspace" }
     var openInFinderHelp: String { lang == .zh ? "在 Finder 中打开" : "Reveal in Finder" }
     var filterAll: String { lang == .zh ? "全部" : "All" }

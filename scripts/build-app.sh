@@ -31,7 +31,7 @@ fi
 
 echo "==> Assembling self-contained bundle: ${APP_DIR}..."
 rm -rf "${APP_DIR}"
-mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/zh-Hans.lproj" "${APP_DIR}/Contents/Resources/en.lproj"
 
 cp "${UI_BIN}" "${APP_DIR}/Contents/MacOS/GDGMenuBar"
 cp "${DIST_DIR}/gdg" "${APP_DIR}/Contents/MacOS/gdg"
@@ -66,6 +66,13 @@ cat > "${APP_DIR}/Contents/Info.plist" << EOF
   <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key>
