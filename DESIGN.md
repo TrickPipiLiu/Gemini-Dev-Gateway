@@ -302,9 +302,17 @@ Gemini-Dev-Gateway/
 ├── docs/
 │   ├── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
 │   └── UI_OPTIMIZATION_PLAN.md      # v0.4.0 菜单栏应用 UI/UX 深度优化方案
+├── LICENSE                          # MIT 开源许可证
+├── SECURITY.md                      # 安全威胁模型与漏洞披露策略
+├── CONTRIBUTING.md                  # 贡献指南与核心安全不变量
+├── CHANGELOG.md                     # 版本变更日志
+├── Makefile                         # 标准构建与验证快捷命令
+├── .github/
+│   ├── workflows/ci.yml             # macOS GitHub Actions CI（go vet/test -race + swift release）
+│   ├── ISSUE_TEMPLATE/              # Bug Report（含脱敏诊断粘贴栏）与 Feature Request 模板
+│   └── PULL_REQUEST_TEMPLATE.md     # PR 验收清单模板
 ├── go.mod
 ├── go.sum
-├── run-probe.sh                     # 仅开发用：手动起停；launchd 已加载时拒绝启动
 ├── cmd/
 │   └── gdg/
 │       └── main.go                  # 启动入口、版本注入、HTTPGuardDynamic、/healthz、信号处理与子进程回收
@@ -352,6 +360,7 @@ Gemini-Dev-Gateway/
 │   ├── install-launchd.sh           # 无 UI 纯 CLI 模式安装脚本（~/.local/bin/gdg）
 │   ├── uninstall.sh                 # 清理应用、LaunchAgent 与遗留登录项（支持 --purge）
 │   ├── generate-icon.swift          # 零依赖 CoreGraphics 矢量生成 AppIcon.icns 与 AppIcon.png
+│   ├── run-probe.sh                 # 仅开发用：手动起停 bin/gdg；launchd 已加载时拒绝启动
 │   ├── mcp_call.py                  # 命令行直调单个 MCP 工具（联调/排障）
 │   └── tool_matrix.py               # 批量跑工具矩阵，用于客户端行为对照
 └── macos/

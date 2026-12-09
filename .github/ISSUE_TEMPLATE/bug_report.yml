@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a bug in the GDG daemon, policy engine, or macOS menu bar app.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** report security vulnerabilities here. Use [GitHub Security Advisories](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/security/advisories/new) instead.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened vs. what you expected?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized Diagnostics Report
+      description: Paste the output of Menu Bar -> Settings (⚙) -> Copy Diagnostics Report.
+      render: text
+    validations:
+      required: false

@@ -3,10 +3,10 @@
 # The production way to run GDG is scripts/install-launchd.sh (KeepAlive service);
 # this script refuses to start while that service is loaded so it cannot fight
 # launchd for port 8770 and trigger a restart storm.
-# Usage: ./run-probe.sh [start|stop|status]
+# Usage: ./scripts/run-probe.sh [start|stop|status]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/bin/gdg"
 LOG="$ROOT/.logs/gdg.log"
 PIDFILE="$ROOT/.logs/gdg.pid"

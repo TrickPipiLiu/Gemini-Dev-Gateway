@@ -1,5 +1,10 @@
 # Gemini Dev Gateway (GDG)
 
+[![CI](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TrickPipiLiu/Gemini-Dev-Gateway)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: macOS 13+](https://img.shields.io/badge/Platform-macOS%2013%2B-lightgrey.svg)](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases)
+
 A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftUI menu bar companion for **Gemini for Mac**. Routine development commands inside configured workspaces execute silently (`AUTO_ALLOW`), high-risk or remote-mutating actions trigger native human approval cards (`ESCALATION_REQUIRED`), and dangerous or secret-access operations are blocked by a deterministic Go security kernel (`HARD_DENY`).
 
 ## Key Features
@@ -88,6 +93,13 @@ swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
 See [DESIGN.md](DESIGN.md) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, and [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification.
+
+## Community & Governance
+
+- [CHANGELOG.md](CHANGELOG.md) — Release history
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup and security invariants
+- [SECURITY.md](SECURITY.md) — Threat model and vulnerability disclosure policy
+- [LICENSE](LICENSE) — MIT License
 
 ## Uninstall
 
