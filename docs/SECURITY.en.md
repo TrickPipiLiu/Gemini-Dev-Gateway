@@ -6,8 +6,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.4.x` | Yes |
-| `< 0.4.0` | No (please upgrade to the latest release) |
+| `0.5.x` | Yes |
+| `< 0.5.0` | No (please upgrade to the latest release) |
 
 ## Security Model & Trust Boundary
 

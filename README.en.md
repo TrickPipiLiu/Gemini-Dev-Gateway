@@ -46,7 +46,7 @@ make install
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.4.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.5.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### Option 3: Headless CLI-Only LaunchAgent (No Menu Bar App)
@@ -114,7 +114,7 @@ Regenerate the vector macOS app icon (`AppIcon.icns` + `AppIcon.png`):
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, and [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification.
+See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification, and [docs/V050_REMEDIATION_PLAN.md](docs/V050_REMEDIATION_PLAN.md) for the v0.5.0 post-launch remediation plan.
 
 ## Community & Governance
 

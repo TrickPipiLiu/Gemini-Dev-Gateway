@@ -47,7 +47,7 @@ make install
 正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
 
 ```bash
-GDG_VERSION=0.4.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.5.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### 方式三：无 UI 纯 CLI LaunchAgent 模式
@@ -115,7 +115,7 @@ make swift
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-更多技术文档请参阅 [架构设计文档](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md) 与 [v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md)。
+更多技术文档请参阅 [架构设计文档](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md)、[v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md) 与 [v0.5.0 上线复盘与深度治理方案](docs/V050_REMEDIATION_PLAN.md)。
 
 ## 社区与治理
 
