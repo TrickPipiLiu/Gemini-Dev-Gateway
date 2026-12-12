@@ -115,6 +115,10 @@ struct GatewayStatusDTO: Codable {
     let active_bg_jobs: Int
     let bg_jobs: [BGJobDTO]?
     let recent_events: [AuditEventDTO]?
+    let mcp_total_requests: Int64?
+    let mcp_rejected_requests: Int64?
+    let last_mcp_request_at: String?
+    let last_mcp_reject_reason: String?
 }
 
 @MainActor
@@ -138,11 +142,16 @@ final class GatewayStore: ObservableObject {
     @Published var loginItemEnabled: Bool = false
     @Published var loginItemRequiresApproval: Bool = false
     @Published var mcpConfigured: Bool = true
+    @Published var mcpTotalRequests: Int64 = 0
+    @Published var mcpRejectedRequests: Int64 = 0
+    @Published var lastMCPRequestAt: Date? = nil
+    @Published var lastMCPRejectReason: String = ""
 
     private let client: UnixSocketClient
     private var timer: Timer?
     private var isPopoverOpen: Bool = false
     private var refreshTask: Task<Void, Never>?
+    private var mutationTask: Task<Void, Never>?
     private var stateVersion: UInt64 = 0
     private var didAutoBootstrap: Bool = false
 
@@ -223,6 +232,14 @@ final class GatewayStore: ObservableObject {
                     self.activeBGJobs = status.active_bg_jobs
                     self.bgJobs = (status.bg_jobs ?? []).filter { $0.running }
                     self.recentEvents = (status.recent_events ?? []).reversed()
+                    self.mcpTotalRequests = status.mcp_total_requests ?? 0
+                    self.mcpRejectedRequests = status.mcp_rejected_requests ?? 0
+                    self.lastMCPRejectReason = status.last_mcp_reject_reason ?? ""
+                    if let rawTS = status.last_mcp_request_at, !rawTS.isEmpty {
+                        self.lastMCPRequestAt = ISO8601DateFormatter().date(from: rawTS)
+                    } else {
+                        self.lastMCPRequestAt = nil
+                    }
                     self.lastError = nil
                     // Upgrade convergence: reload LaunchAgent if plist/exe path or binary SHA-256 differs.
                     if !self.didAutoBootstrap && DaemonBootstrapper.needsDaemonReload(
@@ -253,10 +270,18 @@ final class GatewayStore: ObservableObject {
         guard !isBootstrapping else { return }
         isBootstrapping = true
         lastError = nil
+        let client = self.client
         Task.detached(priority: .userInitiated) {
             do {
                 try DaemonBootstrapper.ensureDaemonRunning()
-                try? await Task.sleep(nanoseconds: 800_000_000)
+                // Bounded exponential backoff probe: 100ms -> 200ms -> 400ms -> 800ms
+                let backoffNS: [UInt64] = [100_000_000, 200_000_000, 400_000_000, 800_000_000]
+                for delay in backoffNS {
+                    try? await Task.sleep(nanoseconds: delay)
+                    if (try? client.request(method: "GET", path: "/v1/status")) != nil {
+                        break
+                    }
+                }
                 await MainActor.run {
                     self.isBootstrapping = false
                     self.refresh()
@@ -280,22 +305,40 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    /// Serializes control-plane mutations in strict FIFO order so rapid shortcuts (⌘1/⌘2/⌘3)
+    /// or concurrent clicks never overwrite newer UI state with out-of-order responses.
+    private func enqueueMutation(_ work: @escaping () async -> Void) {
+        let previous = mutationTask
+        mutationTask = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+    }
+
     func setMode(_ newMode: GatewayMode) {
         stateVersion &+= 1
+        let targetVersion = stateVersion
         let client = self.client
-        Task.detached(priority: .userInitiated) {
-            do {
-                let body = try JSONEncoder().encode(["mode": newMode.rawValue])
-                _ = try client.request(method: "POST", path: "/v1/mode", body: body)
-                await MainActor.run {
+        enqueueMutation { [weak self] in
+            guard let self else { return }
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let body = try JSONEncoder().encode(["mode": newMode.rawValue])
+                    _ = try client.request(method: "POST", path: "/v1/mode", body: body)
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch result {
+            case .success:
+                if self.stateVersion == targetVersion {
                     self.mode = newMode
                     self.lastError = nil
                     self.refresh()
                 }
-            } catch {
-                await MainActor.run {
-                    self.lastError = error.localizedDescription
-                }
+            case .failure(let error):
+                self.lastError = error.localizedDescription
             }
         }
     }
@@ -310,22 +353,30 @@ final class GatewayStore: ObservableObject {
 
     private func mutateWorkspace(action: String, path: String) {
         stateVersion &+= 1
+        let targetVersion = stateVersion
         workspaceError = nil
         let client = self.client
-        Task.detached(priority: .userInitiated) {
-            do {
-                let body = try JSONEncoder().encode(["action": action, "path": path])
-                let data = try client.request(method: "POST", path: "/v1/workspaces", body: body)
-                let resp = try JSONDecoder().decode(WorkspaceMutationDTO.self, from: data)
-                await MainActor.run {
-                    self.workspaces = resp.workspaces
-                    self.workspaceError = nil
+        enqueueMutation { [weak self] in
+            guard let self else { return }
+            let result: Result<WorkspaceMutationDTO, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let body = try JSONEncoder().encode(["action": action, "path": path])
+                    let data = try client.request(method: "POST", path: "/v1/workspaces", body: body)
+                    let resp = try JSONDecoder().decode(WorkspaceMutationDTO.self, from: data)
+                    return .success(resp)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch result {
+            case .success(let resp):
+                self.workspaces = resp.workspaces
+                self.workspaceError = nil
+                if self.stateVersion == targetVersion {
                     self.refresh()
                 }
-            } catch {
-                await MainActor.run {
-                    self.workspaceError = error.localizedDescription
-                }
+            case .failure(let error):
+                self.workspaceError = error.localizedDescription
             }
         }
     }
@@ -351,42 +402,58 @@ final class GatewayStore: ObservableObject {
 
     func stopJob(_ jobID: String) {
         stateVersion &+= 1
+        let targetVersion = stateVersion
         let client = self.client
-        Task.detached(priority: .userInitiated) {
-            do {
-                let body = try JSONEncoder().encode(["job_id": jobID])
-                _ = try client.request(method: "POST", path: "/v1/bg/stop", body: body)
-                await MainActor.run {
-                    self.bgLogsByID.removeValue(forKey: jobID)
-                    self.lastError = nil
+        enqueueMutation { [weak self] in
+            guard let self else { return }
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let body = try JSONEncoder().encode(["job_id": jobID])
+                    _ = try client.request(method: "POST", path: "/v1/bg/stop", body: body)
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch result {
+            case .success:
+                self.bgLogsByID.removeValue(forKey: jobID)
+                self.lastError = nil
+                if self.stateVersion == targetVersion {
                     self.refresh()
                 }
-            } catch {
-                await MainActor.run {
-                    self.lastError = error.localizedDescription
-                }
+            case .failure(let error):
+                self.lastError = error.localizedDescription
             }
         }
     }
 
     func killAllAndLock() {
         stateVersion &+= 1
+        let targetVersion = stateVersion
         let client = self.client
-        Task.detached(priority: .userInitiated) {
-            do {
-                _ = try client.request(method: "POST", path: "/v1/kill-all")
-                await MainActor.run {
-                    self.mode = .readOnly
-                    self.activeBGJobs = 0
-                    self.bgJobs = []
-                    self.bgLogsByID.removeAll()
-                    self.lastError = nil
+        enqueueMutation { [weak self] in
+            guard let self else { return }
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    _ = try client.request(method: "POST", path: "/v1/kill-all")
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch result {
+            case .success:
+                self.mode = .readOnly
+                self.activeBGJobs = 0
+                self.bgJobs = []
+                self.bgLogsByID.removeAll()
+                self.lastError = nil
+                if self.stateVersion == targetVersion {
                     self.refresh()
                 }
-            } catch {
-                await MainActor.run {
-                    self.lastError = error.localizedDescription
-                }
+            case .failure(let error):
+                self.lastError = error.localizedDescription
             }
         }
     }
@@ -409,9 +476,14 @@ final class GatewayStore: ObservableObject {
             "Workspaces Configured: \(workspaces.count)",
             "Active Background Jobs: \(activeBGJobs)",
             "Gemini MCP Config Detected: \(mcpConfigured)",
+            "MCP Requests: total=\(mcpTotalRequests), rejected=\(mcpRejectedRequests)",
+            "Last MCP Request: \(lastMCPRequestAt.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
             "Launch at Login: \(loginState)",
             "Recent Events (window): \(recentEvents.count) (alerts: \(alertEvents.count))"
         ]
+        if !lastMCPRejectReason.isEmpty {
+            lines.append("Last MCP Reject Reason: \(lastMCPRejectReason)")
+        }
         if !alertRules.isEmpty {
             lines.append("Recent Alert Rules: \(alertRules.joined(separator: ", "))")
         }

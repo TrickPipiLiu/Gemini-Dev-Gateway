@@ -86,6 +86,34 @@ struct L10n {
     }
     var copyJSON: String { lang == .zh ? "复制 JSON" : "Copy JSON" }
     var openConfig: String { lang == .zh ? "打开配置" : "Open File" }
+    var clientNeverConnectedConfigured: String {
+        lang == .zh ? "尚无客户端连接（已配置但未收到请求）" : "No client traffic yet (configured, idle)"
+    }
+    var clientNeverConnectedUnconfigured: String {
+        lang == .zh ? "尚无客户端连接" : "No client requests yet"
+    }
+    var justNow: String { lang == .zh ? "刚刚" : "just now" }
+
+    func relativeTime(_ date: Date) -> String {
+        let elapsed = max(0, Int(Date().timeIntervalSince(date)))
+        if elapsed < 60 { return justNow }
+        let mins = elapsed / 60
+        if mins < 60 { return lang == .zh ? "\(mins) 分钟前" : "\(mins)m ago" }
+        let hrs = mins / 60
+        if hrs < 24 { return lang == .zh ? "\(hrs) 小时前" : "\(hrs)h ago" }
+        let days = hrs / 24
+        return lang == .zh ? "\(days) 天前" : "\(days)d ago"
+    }
+
+    func clientLastRequest(_ date: Date, total: Int64) -> String {
+        let rel = relativeTime(date)
+        return lang == .zh ? "最近 MCP 请求：\(rel)（共 \(total) 次）" : "Last MCP request: \(rel) (\(total) total)"
+    }
+
+    func clientRejectedSummary(count: Int64, reason: String) -> String {
+        let r = reason.isEmpty ? "rejected" : reason
+        return lang == .zh ? "拦截 \(count) 次（\(r)）" : "\(count) rejected (\(r))"
+    }
 
     func runningCount(_ count: Int) -> String {
         lang == .zh ? "\(count) 个运行中" : "\(count) running"

@@ -67,7 +67,9 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 11) {
             headerSection
 
-            if !store.connected {
+            if store.connected {
+                clientActivityStrip
+            } else {
                 offlineSection
             }
 
@@ -127,6 +129,41 @@ struct PopoverView: View {
             }
             languageToggle
         }
+    }
+
+    private var clientActivityStrip: some View {
+        HStack(spacing: 6) {
+            if let lastReq = store.lastMCPRequestAt {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6, height: 6)
+                Text(l10n.clientLastRequest(lastReq, total: store.mcpTotalRequests))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Circle()
+                    .fill(store.mcpRejectedRequests > 0 ? Color.orange : Color.yellow)
+                    .frame(width: 6, height: 6)
+                Text(store.mcpConfigured ? l10n.clientNeverConnectedConfigured : l10n.clientNeverConnectedUnconfigured)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if store.mcpRejectedRequests > 0 {
+                Text(l10n.clientRejectedSummary(count: store.mcpRejectedRequests, reason: store.lastMCPRejectReason))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.orange.opacity(0.12), in: Capsule())
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
     }
 
     private var languageToggle: some View {
