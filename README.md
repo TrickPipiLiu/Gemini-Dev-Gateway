@@ -62,7 +62,9 @@ bash scripts/install-launchd.sh
 gdg --init-config
 ```
 
-## 接入 Gemini for Mac
+## 接入 MCP 客户端
+
+### 方式一：Gemini for Mac（Streamable HTTP）
 
 将 `gdg` 写入 `~/.gemini/config/mcp_config.json` 并重启 Gemini for Mac：
 
@@ -76,9 +78,27 @@ gdg --init-config
 }
 ```
 
+### 方式二：标准 stdio MCP 客户端（Antigravity / Claude Desktop / Cursor / Gemini CLI）
+
+通过 `gdg proxy-stdio` 子命令桥接至常驻的 `127.0.0.1:8770/mcp` 守护进程，复用同一套策略引擎、后台任务托管与菜单栏实时审计流/Kill Switch：
+
+```json
+{
+  "mcpServers": {
+    "gdg": {
+      "command": "/Applications/Gemini Dev Gateway.app/Contents/MacOS/gdg",
+      "args": ["proxy-stdio"]
+    }
+  }
+}
+```
+
+若启用了 Bearer Token 鉴权，可附加参数 `["proxy-stdio", "--auth-token-env", "GDG_AUTH_TOKEN"]`。
+
 ## 安全模型与信任边界
 
-- **工作区信任边界**：自动放行的构建/测试工具链（`go test`、`npm`/`pnpm` 脚本、`swift build`、`dotnet test`）会执行仓库内的构建代码。请仅将受信任的项目目录加入 `workspaces`，切勿添加整个用户主目录（`~`）或不可信的下载目录。
+- **工作区信任边界**：自动放行的构建/测试工具链（`go test`、`npm`/`pnpm` 脚本、`swift build`、`dotnet test`）与 Git 钩子（`.git/hooks`）会执行仓库内的代码。请仅将受信任的项目目录加入 `workspaces`，切勿添加整个用户主目录（`~`）或不可信的下载目录。
+- **本机同用户访问边界**：未配置 `GDG_AUTH_TOKEN` 时，`Host`/`Origin` 校验可阻断浏览器 CSRF 与 DNS Rebinding，但本机同用户的其他非浏览器进程仍可直接访问 `127.0.0.1:8770/mcp`（详情见 [SECURITY.md](SECURITY.md)）。
 - **默认拒绝（Fail-Closed）**：未配置 `workspaces` 时拒绝全部工作区操作；敏感路径（`~/.ssh/**`、`~/.aws/**`、`.env*`、私钥文件）在双通道均被硬拒绝，且命令输出与 `audit.jsonl` 自动脱敏。
 
 ## 开发与验证

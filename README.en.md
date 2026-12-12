@@ -61,7 +61,9 @@ You can also initialize `~/.config/gdg/policy.yaml` from any directory using the
 gdg --init-config
 ```
 
-## Connecting Gemini for Mac
+## Connecting MCP Clients
+
+### Option 1: Gemini for Mac (Streamable HTTP)
 
 Add `gdg` to `~/.gemini/config/mcp_config.json` and restart Gemini for Mac:
 
@@ -75,9 +77,27 @@ Add `gdg` to `~/.gemini/config/mcp_config.json` and restart Gemini for Mac:
 }
 ```
 
+### Option 2: Standard stdio MCP Clients (Antigravity / Claude Desktop / Cursor / Gemini CLI)
+
+Use the `gdg proxy-stdio` subcommand to bridge any stdio MCP client to the single running `127.0.0.1:8770/mcp` daemon, sharing the same policy engine, background jobs, live audit stream, and menu bar Kill Switch:
+
+```json
+{
+  "mcpServers": {
+    "gdg": {
+      "command": "/Applications/Gemini Dev Gateway.app/Contents/MacOS/gdg",
+      "args": ["proxy-stdio"]
+    }
+  }
+}
+```
+
+When Bearer token authentication is enabled, pass `["proxy-stdio", "--auth-token-env", "GDG_AUTH_TOKEN"]`.
+
 ## Security & Trust Model
 
-- **Workspace Trust Boundary**: Auto-approved build/test toolchains (`go test`, `npm`/`pnpm` scripts, `swift build`, `dotnet test`) execute code inside the repository being built. Only add trusted project directories under `workspaces:` in `~/.config/gdg/policy.yaml` — never add your entire home directory (`~`) or untrusted download folders.
+- **Workspace Trust Boundary**: Auto-approved build/test toolchains (`go test`, `npm`/`pnpm` scripts, `swift build`, `dotnet test`) and repository `.git/hooks` execute code inside the repository. Only add trusted project directories under `workspaces:` in `~/.config/gdg/policy.yaml` — never add your entire home directory (`~`) or untrusted download folders.
+- **Same-User Loopback Boundary**: When `GDG_AUTH_TOKEN` is unset, `Host`/`Origin` checks block browser CSRF and DNS Rebinding, but other non-browser processes running as the same local user can still reach `127.0.0.1:8770/mcp` (see [docs/SECURITY.en.md](docs/SECURITY.en.md) for details).
 - **Fail-Closed Defaults**: Empty `workspaces` blocks all workspace operations until configured; secrets (`~/.ssh/**`, `~/.aws/**`, `.env*`, private keys) are hard-denied across both lanes and automatically redacted from command output and `audit.jsonl`.
 
 ## Development & Verification

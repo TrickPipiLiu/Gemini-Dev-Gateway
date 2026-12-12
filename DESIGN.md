@@ -262,14 +262,13 @@ limits:
   audit_max_backups: 5
   spill_log_ttl_hours: 24
 
-trusted_repo_overrides:
-  # 仅显式登记的仓库，其根目录 .gdg.yaml 才允许扩展项目专属脚本白名单
-  - ~/Projects/Gemini-Dev-Gateway
+# [Future Roadmap（未实现）] 仓库级覆盖（.gdg.yaml）与 trusted_repo_overrides 尚未落地，
+# 若旧配置包含该字段，启动时会输出 [warn] 告警并忽略。
 ```
 
-### 5.1 仓库级覆盖（`.gdg.yaml`）安全原则
-- **默认只收紧不放宽**：未在 `trusted_repo_overrides` 登记的仓库，其 `.gdg.yaml` 仅可追加拒绝规则或收紧超时/工作区，**严禁**新增 `auto_allow` 二进制或脚本。
-- **绝不突破内核红线**：任何配置（全局或仓库级）都无法绕过 `hard_deny_paths`、路径逃逸校验与 `sudo` 拦截。
+### 5.1 仓库级覆盖（`.gdg.yaml`）安全原则（Future Roadmap，未实现）
+- 当前版本尚未实现仓库根目录 `.gdg.yaml` 与 `trusted_repo_overrides` 加载逻辑（旧配置中若保留该字段，启动时会记录 `[warn]` 日志并忽略，保持 YAML 向后兼容）。
+- 未来若引入该机制，必须坚持**默认只收紧不放宽**且**绝不突破内核红线**的原则：未登记仓库严禁新增 `auto_allow`，任何仓库级覆盖都不得绕过 `hard_deny_paths`、路径逃逸校验与 `sudo` 拦截。
 
 ---
 
@@ -286,9 +285,9 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 | :--- | :--- | :--- |
 | **解释器逃逸（RCE）** | `node -e "..."` 或 `pnpm exec sh -c "..."` 直接绕过所有策略 | 从 `auto_allow` 移除 `node` 与 `pnpm exec`；`pnpm/npm run` 仅放行显式脚本名白名单；`fd` 禁用 `-x`/`-X`。 |
 | **参数走私（Flag Smuggling）** | `git -c core.fsmonitor="..."` 或 `--config=~/.env` | 结构化 `dev_git` 禁用 `-c`/`-C`；`dev_exec` 拆解 `--flag=value` 形式并逐一过路径黑名单。 |
-| **Shell AST 绕过** | `<(...)` 进程替换、`$(...)` 命令替换、`eval`、`r''m -rf /` | `dev_shell_safe` 采用严格 AST 节点白名单；`elevated_exec` 同样过 `mvdan.cc/sh` 内核 `hard_deny` 检查。 |
+| **Shell AST 绕过** | `<(...)` 进程替换、`$(...)` 命令替换、`eval`、`env sudo`、`bash -c "rm -rf /"` | `dev_shell_safe` 采用严格 AST 节点白名单；`elevated_exec` 通过 `CheckHardDenyScript` 解包 `env`/`command`/`nohup`/`xargs`、递归校验静态 `-c` 脚本并对动态 `-c` 严格 fail-closed，同时对所有 `rm`（含非递归）强制工作区校验。 |
 | **软链逃逸（Symlink Escape）** | 在工作区内建软链指向 `~/.ssh` 后读写 | 相对路径先基于 `cwd` 拼接，再对路径及父目录执行 `filepath.EvalSymlinks`，用 `doublestar/v4` 校验 `hard_deny_paths` 与 `workspaces` 前缀。 |
-| **恶意仓库自提权** | 克隆外部仓库自带 `.gdg.yaml` 给自己加白名单 | 放宽规则必须命中全局 `trusted_repo_overrides`，否则忽略放宽项。 |
+| **恶意仓库自提权** | 克隆外部仓库自带 `.gdg.yaml` 给自己加白名单 | 当前版本不加载任何仓库级 `.gdg.yaml`（已收敛至 Future Roadmap）；未来若开启须命中 `trusted_repo_overrides`。 |
 | **本地 CSRF / DNS Rebinding** | 浏览器网页向 `127.0.0.1:8770/mcp` 发 POST | 强校验 `Host` 头 + 硬拒绝所有带 `Origin` 头的请求 + 可选 Bearer Token。 |
 | **网络重定向与数据外泄** | `curl -L http://127.0.0.1:8080/302` 跳转外网或 `http://localhost@evil.com` | `curl` 禁用 `-L`/`--location` 与所有上传参数，并用 Go `net/url` 严格解析 `Hostname()`；stdout/stderr 全量密钥脱敏。 |
 | **日志泄露与孤儿进程** | `/tmp` 日志全局可读或后台服务残留占用端口 | 溢出日志与 `audit.jsonl` 存 `~/.local/state/gdg/`（`0700`/`0600`）并自动轮转清理；`Setpgid: true` 整组回收 + 单 Job `1 MB` 环形缓冲上限。 |

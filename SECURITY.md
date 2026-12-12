@@ -19,7 +19,8 @@ Gemini Dev Gateway (GDG) 是面向 macOS 的本地应用层 MCP 策略网关（`
   - 本地控制面变更端点（`/v1/workspaces`、`/v1/mode`、`/v1/kill-all`、`/v1/bg/logs`）泄露到 `0600` UDS 之外。
   - 工具输出或 `~/.local/state/gdg/audit.jsonl` 中的密钥脱敏遗漏。
 - **防护范围外（Out of Scope）**：
-  - 用户显式信任的工作区内，由构建脚本或第三方依赖包钩子主动发起的供应链攻击（如 `go test`、`npm`/`pnpm` 脚本、`swift test`）。请仅将受信任的项目目录加入 `workspaces`。
+  - 用户显式信任的工作区内，由构建脚本、第三方依赖包钩子或恶意 Git 仓库 `.git/hooks` 主动发起的供应链攻击（如 `go test`、`npm`/`pnpm` 脚本、`swift test`、`git commit` 钩子）。请仅将受信任的项目目录加入 `workspaces`。
+  - **本机同用户非浏览器进程访问边界**：当未在 `LaunchAgent` 环境中设置 `GDG_AUTH_TOKEN`（例如接入不支持自定义 HTTP 头的客户端）时，`127.0.0.1:8770/mcp` 的 `Host`/`Origin` 校验可有效阻断浏览器 CSRF 与 DNS Rebinding，但**无法阻断本机同用户下的其他非浏览器进程**直接向 `127.0.0.1:8770/mcp` 发起请求（含 Lane B `elevated_exec`）。在多进程隔离要求更高的场景下，请务必配置 `GDG_AUTH_TOKEN` 并通过支持自定义请求头或 `gdg proxy-stdio --auth-token-env GDG_AUTH_TOKEN` 的客户端接入。
 
 ## 漏洞披露方式
 

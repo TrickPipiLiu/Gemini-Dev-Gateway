@@ -19,7 +19,8 @@ Gemini Dev Gateway (GDG) is a local application-layer MCP policy gateway for mac
   - Exposure of local control-plane mutations (`/v1/workspaces`, `/v1/mode`, `/v1/kill-all`, `/v1/bg/logs`) outside the `0600` UDS.
   - Secret redaction leaks in tool output or `~/.local/state/gdg/audit.jsonl`.
 - **Out of Scope**:
-  - Malicious build scripts or third-party package hooks executed inside a workspace explicitly trusted by the user (e.g., `go test`, `npm`/`pnpm` scripts, `swift test`). Only add trusted project directories under `workspaces`.
+  - Supply-chain attacks triggered by malicious build scripts, third-party package hooks, or untrusted repository `.git/hooks` inside a workspace explicitly trusted by the user (e.g., `go test`, `npm`/`pnpm` scripts, `swift test`, `git commit` hooks). Only add trusted project directories under `workspaces`.
+  - **Same-user local non-browser process boundary**: When `GDG_AUTH_TOKEN` is unset (for example, when pairing with a client that does not support custom HTTP headers), `Host`/`Origin` checks on `127.0.0.1:8770/mcp` block browser CSRF and DNS Rebinding, but **cannot prevent another non-browser process running as the same macOS user** from calling `127.0.0.1:8770/mcp` (including Lane B `elevated_exec`). For stricter local isolation, configure `GDG_AUTH_TOKEN` and connect via a header-capable client or `gdg proxy-stdio --auth-token-env GDG_AUTH_TOKEN`.
 
 ## Reporting a Vulnerability
 

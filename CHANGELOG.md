@@ -4,6 +4,24 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/)。
 
+## [0.5.0] - 2026-12-12
+
+### 新增
+- **多客户端 `gdg proxy-stdio` 桥接子命令**：支持 Antigravity、Claude Desktop、Cursor、Gemini CLI 等标准 stdio MCP 客户端透明桥接至常驻 `127.0.0.1:8770/mcp` 守护进程，复用同一套策略引擎、后台任务与菜单栏实时审计流/Kill Switch；守护进程未启动时向 `stderr` 输出指引并返回标准 JSON-RPC 错误。
+- **MCP 接入层可观测性与菜单栏双层状态**：新增原子计数器 `MCPStats` 与脱敏拒访日志（严禁打印 `Authorization` 明文），`/v1/status` 透出 `mcp_total_requests`、`mcp_rejected_requests`、`last_mcp_request_at` 与 `last_mcp_reject_reason`；菜单栏顶部新增客户端活跃度状态条并同步写入脱敏诊断报告，消除“已配置但零流量”假绿灯。
+- **默认策略模板补充 `cargo` 安全子命令**：`configs/policy.example.yaml` 新增 `cargo`（仅放行 `check`/`clippy`/`test`/`build`/`fmt`/`metadata`/`tree`，不含 `run`/`install`）并在 `extra_paths` 补充 `~/.cargo/bin`。
+
+### 修复与优化
+- **UTF-8 字符边界安全截断**：`truncateHeadTail` 改用 `utf8.RuneStart` 对齐边界，彻底消除中文与 Emoji 长输出截断时的乱码与非法 UTF-8 序列。
+- **真定长循环 `RingBuffer`**：后台任务日志缓冲区改为固定容量循环数组，满 1 MB 稳态写入降至 `~7.9 ns/op`、`0 B/op`、`0 allocs/op`。
+- **并发竞态与生命周期加固**：`BGManager.Start` 新增 `pending` 槽位预占消除并发击穿 `MaxBGJobs` 的 TOCTOU 竞态；`Runner` 新增 `Close()` 优雅退出 `pruneLoop`；为 `dev_git` 变更操作、`elevated_git_remote` 与 `dev_fs_edit` 写入增加按 `.git` 根目录粒度的 `LockRepo` 互斥锁。
+- **菜单栏端侧稳定性**：`GatewayStore.startGateway()` 改为有限次指数退避探活（`100ms → 200ms → 400ms → 800ms`），并引入 `enqueueMutation` 串行变更链消除连按 `⌘1`/`⌘2`/`⌘3` 导致的状态乱序覆盖。
+- **文档与实现收敛**：将未实现的 `trusted_repo_overrides` / `.gdg.yaml` 明确归入 `DESIGN.md` Future Roadmap，旧配置保留兼容解析并输出 `[warn]` 告警。
+
+### 安全
+- **加固 `CheckHardDenyScript` 绕过防护**：对所有 `rm`（含非递归单文件删除）强制工作区校验；新增 `env`/`command`/`nohup`/`xargs` 外壳解包及 `sh`/`bash`/`zsh`/`dash`/`ksh -c` 静态递归校验（动态展开 fail-closed）。
+- **信任边界透明化**：在 `SECURITY.md`、`docs/SECURITY.en.md`、`README.md` 与 `README.en.md` 明确披露未设置 `GDG_AUTH_TOKEN` 时的同用户本机非浏览器进程访问边界及 `.git/hooks` 风险。
+
 ## [0.4.0] - 2026-12-09
 
 ### 新增
