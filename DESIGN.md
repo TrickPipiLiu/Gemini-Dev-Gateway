@@ -1,9 +1,9 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.4）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.5）
 
 **简体中文** | [English](docs/DESIGN.en.md)
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
-- **版本**：`v1.4`（已同步 v0.4.0 零 YAML 工作区管理、沉浸式菜单栏 UI/UX 升级、后台任务实时日志抽屉与安全加固结果）
+- **版本**：`v1.5`（已同步 v0.5.0 `gdg proxy-stdio` 多客户端桥接、MCP 接入可观测性与菜单栏双层连通态、UTF-8 安全截断、安全内核加固、真循环 `RingBuffer` 与端侧变更串行化）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -447,7 +447,12 @@ Gemini-Dev-Gateway/
 2. **裸词 hard-deny 豁免**：不含路径分隔符、且磁盘上并不存在的裸词参数不做 `hard_deny_paths` 匹配（否则 `grep -rn id_rsa .` 的搜索串会被当成路径而误拦）；一旦同名文件真实存在，规则重新生效。含 `*` `?` `[` `]` `{` `}` `!` 的 glob 参数仍然 fail-closed。
 3. **供应链风险不在防护范围**：见 6.1；`README.md` 已明确提示仅将信任的代码仓库目录加入 `workspaces`。
 
-### 10.4 质量与运维基线
+### 10.4 v0.5.0 上线复盘深度治理增量
+- **多客户端解耦**：新增 `gdg proxy-stdio`（`internal/mcpserver/stdio_bridge.go`）与按 `.git` 根目录粒度的 `LockRepo` 写互斥锁，Antigravity / Claude Desktop / Cursor / Gemini CLI 可复用同一守护进程、审计流与 Kill Switch。
+- **接入可观测性与双层状态**：`HTTPGuardDynamicWithStats` 维护原子 `MCPStats` 与脱敏拒访日志，经 `/v1/status` 透出至菜单栏客户端活跃度状态条与脱敏诊断报告。
+- **内核与并发加固**：`truncateHeadTail` 改用 `utf8.RuneStart` 边界对齐；`CheckHardDenyScript` 收紧全部 `rm` 工作区校验并封堵 `env`/`command`/`nohup`/`xargs` 与 `sh`/`bash`/`zsh`/`dash`/`ksh -c` 绕过；`RingBuffer` 升级为真定长循环缓冲区（满载稳态 `~7.9 ns/op, 0 allocs/op`）；`BGManager.Start` 补齐 `pending` 槽位预占；`Runner.Close()` 收口 `pruneLoop`；`GatewayStore` 改为指数退避探活与 FIFO 串行变更链；默认策略模板补充 `cargo` 安全子命令。
+
+### 10.5 质量与运维基线
 - **单元测试与静态检查**：`go vet ./...` 零警告；`go test -race ./...` 全部 7 个核心包（`audit`、`config`、`control`、`mcpserver`、`policy`、`runner`、`security`）全绿。
 - **构建与签名**：`swift build -c release` 零警告；`scripts/build-dmg.sh` 由内向外分层签名并通过 `codesign --verify --deep --strict`。
 - **单实例与升级收敛**：LaunchAgent `KeepAlive=true`；`scripts/install-menubar.sh` 采用「先 `bootout` 停服 + 暂存原子替换 + 拉起新版 App」流程，Finder DMG 拖拽覆盖后由 `DaemonBootstrapper` 通过 `CryptoKit.SHA256` 自动检测旧 inode 并平滑重启守护进程。
