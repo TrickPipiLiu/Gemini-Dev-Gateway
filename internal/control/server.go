@@ -26,18 +26,22 @@ import (
 const maxControlBodyBytes int64 = 64 << 10 // 64 KB
 
 type StatusResponse struct {
-	Version      string             `json:"version,omitempty"`
-	ExePath      string             `json:"exe_path,omitempty"`
-	BinarySHA256 string             `json:"binary_sha256,omitempty"`
-	Mode         config.Mode        `json:"mode"`
-	PID          int                `json:"pid"`
-	UptimeSec    int64              `json:"uptime_sec"`
-	PolicyPath   string             `json:"policy_path"`
-	AuditLogPath string             `json:"audit_log_path"`
-	Workspaces   []string           `json:"workspaces"`
-	ActiveBGJobs int                `json:"active_bg_jobs"`
-	BGJobs       []runner.BGJobInfo `json:"bg_jobs"`
-	RecentEvents []audit.Event      `json:"recent_events"`
+	Version             string             `json:"version,omitempty"`
+	ExePath             string             `json:"exe_path,omitempty"`
+	BinarySHA256        string             `json:"binary_sha256,omitempty"`
+	Mode                config.Mode        `json:"mode"`
+	PID                 int                `json:"pid"`
+	UptimeSec           int64              `json:"uptime_sec"`
+	PolicyPath          string             `json:"policy_path"`
+	AuditLogPath        string             `json:"audit_log_path"`
+	Workspaces          []string           `json:"workspaces"`
+	ActiveBGJobs        int                `json:"active_bg_jobs"`
+	BGJobs              []runner.BGJobInfo `json:"bg_jobs"`
+	RecentEvents        []audit.Event      `json:"recent_events"`
+	MCPTotalRequests    int64              `json:"mcp_total_requests"`
+	MCPRejectedRequests int64              `json:"mcp_rejected_requests"`
+	LastMCPRequestAt    string             `json:"last_mcp_request_at,omitempty"`
+	LastMCPRejectReason string             `json:"last_mcp_reject_reason,omitempty"`
 }
 
 type ModeRequest struct {
@@ -83,6 +87,7 @@ type Server struct {
 	eval         *policy.Evaluator
 	bg           *runner.BGManager
 	aud          *audit.Logger
+	mcpStats     *security.MCPStats
 	httpSrv      *http.Server
 	listener     net.Listener
 }
@@ -160,6 +165,10 @@ func (s *Server) SetVersion(v string) {
 	}
 }
 
+func (s *Server) SetMCPStats(stats *security.MCPStats) {
+	s.mcpStats = stats
+}
+
 func (s *Server) SockPath() string {
 	return s.sockPath
 }
@@ -170,19 +179,28 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.store.Get()
+	snap := s.mcpStats.Snapshot()
+	lastReq := ""
+	if !snap.LastRequestAt.IsZero() {
+		lastReq = snap.LastRequestAt.UTC().Format(time.RFC3339)
+	}
 	resp := StatusResponse{
-		Version:      s.version,
-		ExePath:      s.exePath,
-		BinarySHA256: s.binarySHA256,
-		Mode:         p.Mode,
-		PID:          os.Getpid(),
-		UptimeSec:    int64(time.Since(s.startedAt).Seconds()),
-		PolicyPath:   s.store.Path(),
-		AuditLogPath: s.aud.Path(),
-		Workspaces:   s.eval.PathGuard().Workspaces(),
-		ActiveBGJobs: s.bg.ActiveCount(),
-		BGJobs:       s.bg.List(),
-		RecentEvents: s.aud.RecentEvents(15),
+		Version:             s.version,
+		ExePath:             s.exePath,
+		BinarySHA256:        s.binarySHA256,
+		Mode:                p.Mode,
+		PID:                 os.Getpid(),
+		UptimeSec:           int64(time.Since(s.startedAt).Seconds()),
+		PolicyPath:          s.store.Path(),
+		AuditLogPath:        s.aud.Path(),
+		Workspaces:          s.eval.PathGuard().Workspaces(),
+		ActiveBGJobs:        s.bg.ActiveCount(),
+		BGJobs:              s.bg.List(),
+		RecentEvents:        s.aud.RecentEvents(15),
+		MCPTotalRequests:    snap.TotalRequests,
+		MCPRejectedRequests: snap.RejectedRequests,
+		LastMCPRequestAt:    lastReq,
+		LastMCPRejectReason: snap.LastRejectReason,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/control"
 	"github.com/local/gemini-dev-gateway/internal/policy"
 	"github.com/local/gemini-dev-gateway/internal/runner"
+	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
 func unixHTTPClient(sockPath string) *http.Client {
@@ -52,7 +53,11 @@ func TestControlServerModeAndKillSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stats := security.NewMCPStats()
+	stats.RecordRejected("origin_rejected")
+	stats.RecordAllowed()
 	srv := control.NewServer(sockPath, store, eval, bg, aud)
+	srv.SetMCPStats(stats)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("start control server: %v", err)
 	}
@@ -85,6 +90,9 @@ func TestControlServerModeAndKillSwitch(t *testing.T) {
 	resp.Body.Close()
 	if st.Mode != config.ModeAutoDev {
 		t.Fatalf("expected AUTO_DEV, got %s", st.Mode)
+	}
+	if st.MCPTotalRequests != 2 || st.MCPRejectedRequests != 1 || st.LastMCPRejectReason != "origin_rejected" || st.LastMCPRequestAt == "" {
+		t.Fatalf("unexpected MCP ingress stats in /v1/status: %+v", st)
 	}
 
 	// 2. POST /v1/mode -> REVIEW_ALL

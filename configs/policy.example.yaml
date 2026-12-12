@@ -32,6 +32,7 @@ extra_paths:
   - /opt/homebrew/bin
   - /usr/local/bin
   - ~/.dotnet
+  - ~/.cargo/bin
   - ~/.local/bin
 
 env_passthrough:
@@ -65,6 +66,8 @@ binaries:
       deny_flags: ["-exportArchive"]
     go:
       subcommands: ["build", "test", "vet", "fmt", "mod", "get", "list", "version", "env"]
+    cargo:
+      subcommands: ["check", "clippy", "test", "build", "fmt", "metadata", "tree"]
     pnpm:
       leading_value_flags: ["--filter", "-F", "--dir", "-C"]
       subcommands: ["install", "build", "test", "lint", "typecheck", "list"]

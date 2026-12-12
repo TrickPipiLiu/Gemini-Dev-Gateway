@@ -213,6 +213,10 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			}, nil
 		}
 
+		if isMutatingGitAction(in.Action) {
+			unlock := run.LockRepo(ev.CanonicalCWD)
+			defer unlock()
+		}
 		gitArgs := append([]string{in.Action}, in.Args...)
 		res := run.RunBinary(ctx, "git", gitArgs, ev.CanonicalCWD, 0)
 		aud.Log(audit.Event{
@@ -253,8 +257,12 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 		case "read":
 			fsRes, err = runner.ReadFile(ev.CanonicalCWD)
 		case "write":
+			unlock := run.LockRepo(ev.CanonicalCWD)
+			defer unlock()
 			fsRes, err = runner.WriteFileAtomic(ev.CanonicalCWD, in.Content)
 		case "patch":
+			unlock := run.LockRepo(ev.CanonicalCWD)
+			defer unlock()
 			fsRes, err = runner.PatchFileAtomic(ev.CanonicalCWD, in.OldText, in.NewText)
 		}
 		if err != nil {
@@ -393,6 +401,8 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			}, nil
 		}
 
+		unlock := run.LockRepo(ev.CanonicalCWD)
+		defer unlock()
 		gitArgs := append([]string{in.Action}, in.Args...)
 		res := run.RunBinary(ctx, "git", gitArgs, ev.CanonicalCWD, 0)
 		aud.Log(audit.Event{
@@ -405,4 +415,13 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	})
 
 	return s
+}
+
+func isMutatingGitAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "status", "diff", "log", "show":
+		return false
+	default:
+		return true
+	}
 }

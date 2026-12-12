@@ -13,11 +13,14 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
-// RingBuffer is a thread-safe bounded byte buffer (caps memory per background job).
+// RingBuffer is a thread-safe fixed-capacity circular byte buffer (caps memory per background job
+// with O(len(p)) writes and zero full-buffer memmove overhead).
 type RingBuffer struct {
 	mu       sync.Mutex
 	buf      []byte
 	maxBytes int
+	writePos int
+	full     bool
 	overflow bool
 }
 
@@ -25,22 +28,46 @@ func NewRingBuffer(maxBytes int) *RingBuffer {
 	if maxBytes <= 0 {
 		maxBytes = 1048576
 	}
-	return &RingBuffer{maxBytes: maxBytes}
+	return &RingBuffer{
+		buf:      make([]byte, maxBytes),
+		maxBytes: maxBytes,
+	}
 }
 
 func (rb *RingBuffer) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 
 	if len(p) >= rb.maxBytes {
-		rb.buf = append(rb.buf[:0], p[len(p)-rb.maxBytes:]...)
-		rb.overflow = true
+		if len(p) > rb.maxBytes || rb.full || rb.writePos > 0 {
+			rb.overflow = true
+		}
+		copy(rb.buf, p[len(p)-rb.maxBytes:])
+		rb.writePos = 0
+		rb.full = true
 		return len(p), nil
 	}
-	rb.buf = append(rb.buf, p...)
-	if len(rb.buf) > rb.maxBytes {
-		excess := len(rb.buf) - rb.maxBytes
-		rb.buf = append(rb.buf[:0], rb.buf[excess:]...)
+
+	if rb.full {
+		rb.overflow = true
+	}
+	first := rb.maxBytes - rb.writePos
+	if len(p) <= first {
+		copy(rb.buf[rb.writePos:], p)
+		rb.writePos += len(p)
+		if rb.writePos == rb.maxBytes {
+			rb.writePos = 0
+			rb.full = true
+		}
+	} else {
+		copy(rb.buf[rb.writePos:], p[:first])
+		rem := len(p) - first
+		copy(rb.buf[0:], p[first:])
+		rb.writePos = rem
+		rb.full = true
 		rb.overflow = true
 	}
 	return len(p), nil
@@ -50,7 +77,18 @@ func (rb *RingBuffer) TailLines(n int) (string, bool) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 
-	text := string(rb.buf)
+	var text string
+	if !rb.full {
+		text = string(rb.buf[:rb.writePos])
+	} else if rb.writePos == 0 {
+		text = string(rb.buf)
+	} else {
+		out := make([]byte, rb.maxBytes)
+		tailLen := rb.maxBytes - rb.writePos
+		copy(out, rb.buf[rb.writePos:])
+		copy(out[tailLen:], rb.buf[:rb.writePos])
+		text = string(out)
+	}
 	if n <= 0 {
 		return text, rb.overflow
 	}
@@ -96,10 +134,11 @@ const (
 )
 
 type BGManager struct {
-	store  *config.Store
-	mu     sync.Mutex
-	jobs   map[string]*bgJob
-	stopCh chan struct{}
+	store   *config.Store
+	mu      sync.Mutex
+	jobs    map[string]*bgJob
+	pending int
+	stopCh  chan struct{}
 }
 
 func NewBGManager(store *config.Store) *BGManager {
@@ -124,10 +163,11 @@ func (m *BGManager) Start(bin string, args []string, cwd string) (BGJobInfo, err
 		}
 		j.mu.Unlock()
 	}
-	if activeCount >= p.Limits.MaxBGJobs {
+	if activeCount+m.pending >= p.Limits.MaxBGJobs {
 		m.mu.Unlock()
 		return BGJobInfo{}, fmt.Errorf("max background jobs limit reached (%d); stop an existing job first", p.Limits.MaxBGJobs)
 	}
+	m.pending++
 	m.mu.Unlock()
 
 	rb := NewRingBuffer(p.Limits.MaxBGLogBytes)
@@ -139,6 +179,9 @@ func (m *BGManager) Start(bin string, args []string, cwd string) (BGJobInfo, err
 	cmd.Stderr = rb
 
 	if err := cmd.Start(); err != nil {
+		m.mu.Lock()
+		m.pending--
+		m.mu.Unlock()
 		return BGJobInfo{}, fmt.Errorf("start background job: %w", err)
 	}
 
@@ -159,6 +202,7 @@ func (m *BGManager) Start(bin string, args []string, cwd string) (BGJobInfo, err
 	}
 
 	m.mu.Lock()
+	m.pending--
 	m.jobs[id] = job
 	m.pruneExitedLocked(time.Now())
 	m.mu.Unlock()

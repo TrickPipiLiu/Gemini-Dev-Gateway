@@ -28,6 +28,13 @@ import (
 var Version = "dev"
 
 func main() {
+	if handled, err := mcpserver.MaybeRunStdioCLI(); handled {
+		if err != nil {
+			log.Fatalf("stdio bridge failed: %v", err)
+		}
+		return
+	}
+
 	configPath := flag.String("config", config.DefaultConfigPath(), "path to policy.yaml")
 	listenOverride := flag.String("listen", "", "override loopback listen address (e.g. 127.0.0.1:8770)")
 	stateDir := flag.String("state-dir", config.DefaultStateDir(), "directory for audit logs and spillover logs")
@@ -73,6 +80,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init runner: %v", err)
 	}
+	defer run.Close()
 
 	bgMgr := runner.NewBGManager(store)
 	defer bgMgr.ShutdownAll()
@@ -81,8 +89,11 @@ func main() {
 	mcpserver.Version = Version
 	srv := mcpserver.New(store, eval, run, bgMgr, aud)
 
+	mcpStats := security.NewMCPStats()
+
 	ctrlSrv := control.NewServer(*controlSock, store, eval, bgMgr, aud)
 	ctrlSrv.SetVersion(Version)
+	ctrlSrv.SetMCPStats(mcpStats)
 	if err := ctrlSrv.Start(); err != nil {
 		log.Printf("[warn] control unix socket disabled (%s): %v", *controlSock, err)
 	}
@@ -96,10 +107,11 @@ func main() {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", security.HTTPGuardDynamic(
+	mux.Handle("/mcp", security.HTTPGuardDynamicWithStats(
 		listenAddr,
 		func() string { return store.Get().Server.AuthTokenEnv },
 		security.DefaultMaxHTTPBodyBytes,
+		mcpStats,
 		mcpHandler,
 	))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

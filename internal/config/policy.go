@@ -125,6 +125,9 @@ func Parse(data []byte) (*Policy, error) {
 	if err := yaml.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("parse policy yaml: %w", err)
 	}
+	if len(p.TrustedRepoOverrides) > 0 {
+		log.Printf("[warn] policy field 'trusted_repo_overrides' is not yet implemented and will be ignored (see DESIGN.md Roadmap)")
+	}
 	applyDefaults(&p)
 	if err := validate(&p); err != nil {
 		return nil, err

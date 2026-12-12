@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/local/gemini-dev-gateway/internal/config"
 	"github.com/local/gemini-dev-gateway/internal/security"
@@ -65,8 +67,12 @@ type ExecResult struct {
 }
 
 type Runner struct {
-	store   *config.Store
-	logsDir string
+	store       *config.Store
+	logsDir     string
+	repoLocksMu sync.Mutex
+	repoLocks   map[string]*sync.Mutex
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 func NewRunner(store *config.Store, stateDir string) (*Runner, error) {
@@ -75,12 +81,60 @@ func NewRunner(store *config.Store, stateDir string) (*Runner, error) {
 		return nil, fmt.Errorf("create logs dir %s: %w", logsDir, err)
 	}
 	r := &Runner{
-		store:   store,
-		logsDir: logsDir,
+		store:     store,
+		logsDir:   logsDir,
+		repoLocks: make(map[string]*sync.Mutex),
+		stopCh:    make(chan struct{}),
 	}
 	r.PruneSpillLogs()
 	go r.pruneLoop()
 	return r, nil
+}
+
+// Close stops the background spill-log pruning goroutine cleanly.
+func (r *Runner) Close() {
+	r.stopOnce.Do(func() {
+		close(r.stopCh)
+	})
+}
+
+// LockRepo acquires a per-repository write mutex resolved to the nearest .git root
+// (or the directory itself if outside a git repo) so concurrent MCP clients cannot
+// race on .git/index.lock or overlapping workspace file mutations.
+func (r *Runner) LockRepo(path string) func() {
+	key := resolveRepoLockKey(path)
+	r.repoLocksMu.Lock()
+	mu, ok := r.repoLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		r.repoLocks[key] = mu
+	}
+	r.repoLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func resolveRepoLockKey(path string) string {
+	clean := filepath.Clean(path)
+	dir := clean
+	if info, err := os.Stat(clean); err == nil {
+		if !info.IsDir() {
+			dir = filepath.Dir(clean)
+		}
+	} else if filepath.Ext(clean) != "" {
+		dir = filepath.Dir(clean)
+	}
+	cur := dir
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return dir
+		}
+		cur = parent
+	}
 }
 
 // PruneSpillLogs removes spillover logs older than SpillLogTTLHours.
@@ -111,8 +165,13 @@ func (r *Runner) PruneSpillLogs() {
 func (r *Runner) pruneLoop() {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
-	for range ticker.C {
-		r.PruneSpillLogs()
+	for {
+		select {
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+			r.PruneSpillLogs()
+		}
 	}
 }
 
@@ -274,11 +333,41 @@ func truncateHeadTail(s string, maxBytes, headBytes, tailBytes int) (string, boo
 	if len(s) <= maxBytes {
 		return s, false
 	}
-	if headBytes+tailBytes >= len(s) {
+	head := trimUTF8Prefix(s, headBytes)
+	tail := trimUTF8Suffix(s, tailBytes)
+	if len(head)+len(tail) >= len(s) {
 		return s, false
 	}
-	omitted := len(s) - headBytes - tailBytes
-	return s[:headBytes] + fmt.Sprintf("\n... [truncated %d bytes; full output saved to spill_log] ...\n", omitted) + s[len(s)-tailBytes:], true
+	omitted := len(s) - len(head) - len(tail)
+	return head + fmt.Sprintf("\n... [truncated %d bytes; full output saved to spill_log] ...\n", omitted) + tail, true
+}
+
+func trimUTF8Prefix(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if maxBytes >= len(s) {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+func trimUTF8Suffix(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if maxBytes >= len(s) {
+		return s
+	}
+	i := len(s) - maxBytes
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 func (r *Runner) writeSpillLog(traceID, stdout, stderr string) string {
