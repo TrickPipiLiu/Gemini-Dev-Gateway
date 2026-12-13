@@ -16,6 +16,7 @@ type Event struct {
 	Seq        uint64   `json:"seq"`
 	Timestamp  string   `json:"timestamp"`
 	TraceID    string   `json:"trace_id"`
+	Client     string   `json:"client,omitempty"`
 	Tool       string   `json:"tool"`
 	Lane       string   `json:"lane"`
 	Command    string   `json:"command,omitempty"`
@@ -82,8 +83,8 @@ func (l *Logger) Log(ev Event) {
 	ev.Seq = l.seq
 
 	l.recentAll = append(l.recentAll, ev)
-	if len(l.recentAll) > 20 {
-		l.recentAll = l.recentAll[len(l.recentAll)-20:]
+	if len(l.recentAll) > 200 {
+		l.recentAll = l.recentAll[len(l.recentAll)-200:]
 	}
 
 	if ev.Decision != "AUTO_ALLOW" {

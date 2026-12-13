@@ -88,20 +88,20 @@ func (e *Evaluator) EvaluateShellSafe(script, cwd string) EvalResult {
 	}
 }
 
-// EvaluateFSEdit evaluates a Lane A dev_fs_edit request (read, write, patch).
+// EvaluateFSEdit evaluates a Lane A dev_fs_edit request (read, write, patch, multi_patch).
 func (e *Evaluator) EvaluateFSEdit(op, targetPath string) EvalResult {
 	p := e.store.Get()
 	pg := e.PathGuard()
 
 	op = strings.ToLower(strings.TrimSpace(op))
 	switch op {
-	case "read", "write", "patch":
+	case "read", "write", "patch", "multi_patch":
 	default:
 		return EvalResult{
 			Decision:  DecisionDeny,
 			RiskLevel: "LOW",
 			RuleID:    "fs.invalid_op",
-			Reason:    fmt.Sprintf("unsupported op %q (expected read, write, or patch)", op),
+			Reason:    fmt.Sprintf("unsupported op %q (expected read, write, patch, or multi_patch)", op),
 		}
 	}
 

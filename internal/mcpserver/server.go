@@ -9,6 +9,7 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/config"
 	"github.com/local/gemini-dev-gateway/internal/policy"
 	"github.com/local/gemini-dev-gateway/internal/runner"
+	"github.com/local/gemini-dev-gateway/internal/security"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -49,11 +50,15 @@ type DevGitInput struct {
 }
 
 type DevFSEditInput struct {
-	Op      string `json:"op" jsonschema:"Operation: read, write, or patch"`
-	Path    string `json:"path" jsonschema:"Absolute path inside a configured workspace"`
-	Content string `json:"content,omitempty" jsonschema:"Full file content for op=write"`
-	OldText string `json:"old_text,omitempty" jsonschema:"Unique target text to replace for op=patch"`
-	NewText string `json:"new_text,omitempty" jsonschema:"Replacement text for op=patch"`
+	Op          string               `json:"op" jsonschema:"Operation: read, write, patch, or multi_patch"`
+	Path        string               `json:"path" jsonschema:"Absolute path inside a configured workspace"`
+	Content     string               `json:"content,omitempty" jsonschema:"Full file content for op=write"`
+	OldText     string               `json:"old_text,omitempty" jsonschema:"Unique target text to replace for op=patch"`
+	NewText     string               `json:"new_text,omitempty" jsonschema:"Replacement text for op=patch"`
+	StartLine   int                  `json:"start_line,omitempty" jsonschema:"Optional 1-indexed inclusive start line for op=read (supports files up to 10 MB)"`
+	EndLine     int                  `json:"end_line,omitempty" jsonschema:"Optional 1-indexed inclusive end line for op=read"`
+	LineNumbers bool                 `json:"line_numbers,omitempty" jsonschema:"Optional prefix each line with 'N: ' for op=read"`
+	Edits       []runner.FSEditChunk `json:"edits,omitempty" jsonschema:"Ordered list of unique text replacements (max 20, all-or-nothing) for op=multi_patch"`
 }
 
 type DevBGInput struct {
@@ -85,6 +90,7 @@ type ToolResponse struct {
 	RuleID          string             `json:"rule_id,omitempty"`
 	Reason          string             `json:"reason,omitempty"`
 	RecommendedTool string             `json:"recommended_tool,omitempty"`
+	AllowedHint     []string           `json:"allowed_hint,omitempty"`
 	Result          *runner.ExecResult `json:"result,omitempty"`
 	FS              *runner.FSResult   `json:"fs,omitempty"`
 	BGJob           *runner.BGJobInfo  `json:"bg_job,omitempty"`
@@ -135,21 +141,22 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DevExecInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		ev := eval.EvaluateExec(in.Bin, in.Args, in.CWD)
 		if ev.Decision != policy.DecisionAllow {
 			aud.Log(audit.Event{
-				Tool: "dev_exec", Lane: "A", Command: in.Bin, Args: in.Args, CWD: in.CWD,
+				Client: client, Tool: "dev_exec", Lane: "A", Command: in.Bin, Args: in.Args, CWD: in.CWD,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 			})
 			return nil, ToolResponse{
 				Decision: ev.Decision, RiskLevel: ev.RiskLevel, RuleID: ev.RuleID,
-				Reason: ev.Reason, RecommendedTool: ev.RecommendedTool,
+				Reason: ev.Reason, RecommendedTool: ev.RecommendedTool, AllowedHint: ev.AllowedHint,
 			}, nil
 		}
 
 		res := run.RunBinary(ctx, in.Bin, in.Args, ev.CanonicalCWD, in.TimeoutSec)
 		aud.Log(audit.Event{
-			TraceID: res.TraceID, Tool: "dev_exec", Lane: "A", Command: in.Bin, Args: in.Args,
+			TraceID: res.TraceID, Client: client, Tool: "dev_exec", Lane: "A", Command: in.Bin, Args: in.Args,
 			CWD: ev.CanonicalCWD, Decision: string(ev.Decision), RuleID: ev.RuleID,
 			ExitCode: res.ExitCode, DurationMS: res.DurationMS, Truncated: res.Truncated, SpillLog: res.SpillLog,
 		})
@@ -168,21 +175,22 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DevShellSafeInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		ev := eval.EvaluateShellSafe(in.Script, in.CWD)
 		if ev.Decision != policy.DecisionAllow {
 			aud.Log(audit.Event{
-				Tool: "dev_shell_safe", Lane: "A", Command: in.Script, CWD: in.CWD,
+				Client: client, Tool: "dev_shell_safe", Lane: "A", Command: in.Script, CWD: in.CWD,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 			})
 			return nil, ToolResponse{
 				Decision: ev.Decision, RiskLevel: ev.RiskLevel, RuleID: ev.RuleID,
-				Reason: ev.Reason, RecommendedTool: ev.RecommendedTool,
+				Reason: ev.Reason, RecommendedTool: ev.RecommendedTool, AllowedHint: ev.AllowedHint,
 			}, nil
 		}
 
 		res := run.RunShell(ctx, in.Script, ev.CanonicalCWD, in.TimeoutSec)
 		aud.Log(audit.Event{
-			TraceID: res.TraceID, Tool: "dev_shell_safe", Lane: "A", Command: in.Script,
+			TraceID: res.TraceID, Client: client, Tool: "dev_shell_safe", Lane: "A", Command: in.Script,
 			CWD: ev.CanonicalCWD, Decision: string(ev.Decision), RuleID: ev.RuleID,
 			ExitCode: res.ExitCode, DurationMS: res.DurationMS, Truncated: res.Truncated, SpillLog: res.SpillLog,
 		})
@@ -201,15 +209,16 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DevGitInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		ev := eval.EvaluateGit(in.Action, in.Args, in.CWD)
 		if ev.Decision != policy.DecisionAllow {
 			aud.Log(audit.Event{
-				Tool: "dev_git", Lane: "A", Command: "git " + in.Action, Args: in.Args, CWD: in.CWD,
+				Client: client, Tool: "dev_git", Lane: "A", Command: "git " + in.Action, Args: in.Args, CWD: in.CWD,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 			})
 			return nil, ToolResponse{
 				Decision: ev.Decision, RiskLevel: ev.RiskLevel, RuleID: ev.RuleID,
-				Reason: ev.Reason, RecommendedTool: ev.RecommendedTool,
+				Reason: ev.Reason, RecommendedTool: ev.RecommendedTool, AllowedHint: ev.AllowedHint,
 			}, nil
 		}
 
@@ -220,7 +229,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 		gitArgs := append([]string{in.Action}, in.Args...)
 		res := run.RunBinary(ctx, "git", gitArgs, ev.CanonicalCWD, 0)
 		aud.Log(audit.Event{
-			TraceID: res.TraceID, Tool: "dev_git", Lane: "A", Command: "git " + in.Action, Args: in.Args,
+			TraceID: res.TraceID, Client: client, Tool: "dev_git", Lane: "A", Command: "git " + in.Action, Args: in.Args,
 			CWD: ev.CanonicalCWD, Decision: string(ev.Decision), RuleID: ev.RuleID,
 			ExitCode: res.ExitCode, DurationMS: res.DurationMS, Truncated: res.Truncated, SpillLog: res.SpillLog,
 		})
@@ -230,7 +239,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	// 5. Lane A: dev_fs_edit
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "dev_fs_edit",
-		Description: "Reads, atomically writes, or uniquely patches files strictly inside configured workspaces (hard-denies secrets and symlink escapes).",
+		Description: "Reads (full or line-ranged), atomically writes, or uniquely patches (single or multi_patch) files strictly inside configured workspaces (hard-denies secrets and symlink escapes).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Dev FS Edit (Workspace-Jailed Lane)",
 			ReadOnlyHint:    false,
@@ -238,11 +247,12 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
 		},
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in DevFSEditInput) (*mcp.CallToolResult, ToolResponse, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DevFSEditInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		ev := eval.EvaluateFSEdit(in.Op, in.Path)
 		if ev.Decision != policy.DecisionAllow {
 			aud.Log(audit.Event{
-				Tool: "dev_fs_edit", Lane: "A", Command: in.Op, CWD: in.Path,
+				Client: client, Tool: "dev_fs_edit", Lane: "A", Command: in.Op, CWD: in.Path,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 			})
 			return nil, ToolResponse{
@@ -255,7 +265,11 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 		var err error
 		switch strings.ToLower(strings.TrimSpace(in.Op)) {
 		case "read":
-			fsRes, err = runner.ReadFile(ev.CanonicalCWD)
+			fsRes, err = runner.ReadFileRange(ev.CanonicalCWD, runner.ReadOptions{
+				StartLine:   in.StartLine,
+				EndLine:     in.EndLine,
+				LineNumbers: in.LineNumbers,
+			})
 		case "write":
 			unlock := run.LockRepo(ev.CanonicalCWD)
 			defer unlock()
@@ -264,17 +278,21 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			unlock := run.LockRepo(ev.CanonicalCWD)
 			defer unlock()
 			fsRes, err = runner.PatchFileAtomic(ev.CanonicalCWD, in.OldText, in.NewText)
+		case "multi_patch":
+			unlock := run.LockRepo(ev.CanonicalCWD)
+			defer unlock()
+			fsRes, err = runner.MultiPatchFileAtomic(ev.CanonicalCWD, in.Edits)
 		}
 		if err != nil {
 			aud.Log(audit.Event{
-				Tool: "dev_fs_edit", Lane: "A", Command: in.Op, CWD: ev.CanonicalCWD,
+				Client: client, Tool: "dev_fs_edit", Lane: "A", Command: in.Op, CWD: ev.CanonicalCWD,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, Error: err.Error(),
 			})
 			return nil, ToolResponse{Decision: policy.DecisionDeny, RuleID: "fs.exec_error", Reason: err.Error()}, nil
 		}
 
 		aud.Log(audit.Event{
-			Tool: "dev_fs_edit", Lane: "A", Command: in.Op, CWD: ev.CanonicalCWD,
+			Client: client, Tool: "dev_fs_edit", Lane: "A", Command: in.Op, CWD: ev.CanonicalCWD,
 			Decision: string(ev.Decision), RuleID: ev.RuleID,
 		})
 		return nil, ToolResponse{Decision: ev.Decision, RuleID: ev.RuleID, FS: &fsRes}, nil
@@ -291,7 +309,8 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(true),
 		},
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in DevBGInput) (*mcp.CallToolResult, ToolResponse, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DevBGInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		action := strings.ToLower(strings.TrimSpace(in.Action))
 		switch action {
 		case "list":
@@ -313,18 +332,18 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			if err != nil {
 				return nil, ToolResponse{Decision: policy.DecisionDeny, RuleID: "bg.not_found", Reason: err.Error()}, nil
 			}
-			aud.Log(audit.Event{Tool: "dev_bg", Lane: "A", Command: "stop " + in.JobID, Decision: "AUTO_ALLOW", RuleID: "bg.stop"})
+			aud.Log(audit.Event{Client: client, Tool: "dev_bg", Lane: "A", Command: "stop " + in.JobID, Decision: "AUTO_ALLOW", RuleID: "bg.stop"})
 			return nil, ToolResponse{Decision: policy.DecisionAllow, RuleID: "bg.stop", BGJob: &info}, nil
 		case "start":
 			ev := eval.EvaluateExec(in.Bin, in.Args, in.CWD)
 			if ev.Decision != policy.DecisionAllow {
 				aud.Log(audit.Event{
-					Tool: "dev_bg", Lane: "A", Command: "start " + in.Bin, Args: in.Args, CWD: in.CWD,
+					Client: client, Tool: "dev_bg", Lane: "A", Command: "start " + in.Bin, Args: in.Args, CWD: in.CWD,
 					Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 				})
 				return nil, ToolResponse{
 					Decision: ev.Decision, RiskLevel: ev.RiskLevel, RuleID: ev.RuleID,
-					Reason: ev.Reason, RecommendedTool: ev.RecommendedTool,
+					Reason: ev.Reason, RecommendedTool: ev.RecommendedTool, AllowedHint: ev.AllowedHint,
 				}, nil
 			}
 			info, err := bg.Start(in.Bin, in.Args, ev.CanonicalCWD)
@@ -332,7 +351,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 				return nil, ToolResponse{Decision: policy.DecisionDeny, RuleID: "bg.start_error", Reason: err.Error()}, nil
 			}
 			aud.Log(audit.Event{
-				Tool: "dev_bg", Lane: "A", Command: "start " + in.Bin, Args: in.Args, CWD: ev.CanonicalCWD,
+				Client: client, Tool: "dev_bg", Lane: "A", Command: "start " + in.Bin, Args: in.Args, CWD: ev.CanonicalCWD,
 				Decision: "AUTO_ALLOW", RuleID: "bg.start",
 			})
 			return nil, ToolResponse{Decision: policy.DecisionAllow, RuleID: "bg.start", BGJob: &info}, nil
@@ -357,10 +376,11 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ElevatedExecInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		ev := eval.EvaluateElevatedExec(in.Command, in.CWD)
 		if ev.Decision != policy.DecisionAllow {
 			aud.Log(audit.Event{
-				Tool: "elevated_exec", Lane: "B", Command: in.Command, CWD: in.CWD,
+				Client: client, Tool: "elevated_exec", Lane: "B", Command: in.Command, CWD: in.CWD,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 			})
 			return nil, ToolResponse{
@@ -370,7 +390,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 
 		res := run.RunShell(ctx, in.Command, ev.CanonicalCWD, in.TimeoutSec)
 		aud.Log(audit.Event{
-			TraceID: res.TraceID, Tool: "elevated_exec", Lane: "B", Command: in.Command,
+			TraceID: res.TraceID, Client: client, Tool: "elevated_exec", Lane: "B", Command: in.Command,
 			CWD: ev.CanonicalCWD, Decision: string(ev.Decision), RuleID: ev.RuleID,
 			RiskLevel: ev.RiskLevel, Reason: in.Reason,
 			ExitCode: res.ExitCode, DurationMS: res.DurationMS, Truncated: res.Truncated, SpillLog: res.SpillLog,
@@ -390,10 +410,11 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 			OpenWorldHint:   boolPtr(true),
 		},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ElevatedGitRemoteInput) (*mcp.CallToolResult, ToolResponse, error) {
+		client := security.ClientNameFromContext(ctx)
 		ev := eval.EvaluateElevatedGit(in.Action, in.Args, in.CWD)
 		if ev.Decision != policy.DecisionAllow {
 			aud.Log(audit.Event{
-				Tool: "elevated_git_remote", Lane: "B", Command: "git " + in.Action, Args: in.Args, CWD: in.CWD,
+				Client: client, Tool: "elevated_git_remote", Lane: "B", Command: "git " + in.Action, Args: in.Args, CWD: in.CWD,
 				Decision: string(ev.Decision), RuleID: ev.RuleID, RiskLevel: ev.RiskLevel, Reason: ev.Reason,
 			})
 			return nil, ToolResponse{
@@ -406,7 +427,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 		gitArgs := append([]string{in.Action}, in.Args...)
 		res := run.RunBinary(ctx, "git", gitArgs, ev.CanonicalCWD, 0)
 		aud.Log(audit.Event{
-			TraceID: res.TraceID, Tool: "elevated_git_remote", Lane: "B", Command: "git " + in.Action, Args: in.Args,
+			TraceID: res.TraceID, Client: client, Tool: "elevated_git_remote", Lane: "B", Command: "git " + in.Action, Args: in.Args,
 			CWD: ev.CanonicalCWD, Decision: string(ev.Decision), RuleID: ev.RuleID,
 			RiskLevel: ev.RiskLevel, Reason: in.Reason,
 			ExitCode: res.ExitCode, DurationMS: res.DurationMS, Truncated: res.Truncated, SpillLog: res.SpillLog,

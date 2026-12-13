@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
 const DefaultStdioEndpoint = "http://127.0.0.1:8770/mcp"
@@ -23,6 +25,7 @@ const DefaultStdioEndpoint = "http://127.0.0.1:8770/mcp"
 type StdioProxyOptions struct {
 	Endpoint     string
 	AuthTokenEnv string
+	ClientName   string
 	HTTPClient   *http.Client
 }
 
@@ -50,6 +53,7 @@ func MaybeRunStdioCLI() (bool, error) {
 	fs := flag.NewFlagSet("proxy-stdio", flag.ExitOnError)
 	endpoint := fs.String("endpoint", DefaultStdioEndpoint, "running GDG Streamable HTTP MCP endpoint")
 	authTokenEnv := fs.String("auth-token-env", "", "optional environment variable holding GDG Bearer token")
+	clientName := fs.String("client", "stdio", "client identifier forwarded in X-GDG-Client for audit attribution")
 	_ = fs.Parse(os.Args[2:])
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,6 +62,7 @@ func MaybeRunStdioCLI() (bool, error) {
 	return true, RunStdioProxy(ctx, os.Stdin, os.Stdout, os.Stderr, StdioProxyOptions{
 		Endpoint:     *endpoint,
 		AuthTokenEnv: *authTokenEnv,
+		ClientName:   *clientName,
 	})
 }
 
@@ -78,6 +83,11 @@ func RunStdioProxy(ctx context.Context, r io.Reader, w io.Writer, errOut io.Writ
 		errOut = io.Discard
 	}
 
+	clientTag := security.SanitizeClientName(opts.ClientName)
+	if clientTag == "" {
+		clientTag = "stdio"
+	}
+
 	reader := bufio.NewReaderSize(r, 64*1024)
 	for {
 		if ctx.Err() != nil {
@@ -86,7 +96,7 @@ func RunStdioProxy(ctx context.Context, r io.Reader, w io.Writer, errOut io.Writ
 		line, readErr := reader.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) > 0 {
-			if err := forwardStdioRPC(ctx, client, endpoint, opts.AuthTokenEnv, trimmed, w, errOut); err != nil {
+			if err := forwardStdioRPC(ctx, client, endpoint, opts.AuthTokenEnv, clientTag, trimmed, w, errOut); err != nil {
 				return err
 			}
 		}
@@ -99,7 +109,7 @@ func RunStdioProxy(ctx context.Context, r io.Reader, w io.Writer, errOut io.Writ
 	}
 }
 
-func forwardStdioRPC(ctx context.Context, client *http.Client, endpoint, authTokenEnv string, payload []byte, w io.Writer, errOut io.Writer) error {
+func forwardStdioRPC(ctx context.Context, client *http.Client, endpoint, authTokenEnv, clientTag string, payload []byte, w io.Writer, errOut io.Writer) error {
 	var env rpcEnvelope
 	_ = json.Unmarshal(payload, &env)
 	hasID := len(bytes.TrimSpace(env.ID)) > 0 && !bytes.Equal(bytes.TrimSpace(env.ID), []byte("null"))
@@ -110,6 +120,7 @@ func forwardStdioRPC(ctx context.Context, client *http.Client, endpoint, authTok
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(security.ClientHeaderName, clientTag)
 	// Explicitly do not set Origin so GDG HTTPGuard accepts this local non-browser client.
 	if envName := strings.TrimSpace(authTokenEnv); envName != "" {
 		if tok := os.Getenv(envName); tok != "" {

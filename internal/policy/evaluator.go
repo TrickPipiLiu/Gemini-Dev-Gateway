@@ -25,6 +25,7 @@ type EvalResult struct {
 	RuleID          string   `json:"rule_id,omitempty"`
 	Reason          string   `json:"reason,omitempty"`
 	RecommendedTool string   `json:"recommended_tool,omitempty"`
+	AllowedHint     []string `json:"allowed_hint,omitempty"`
 	CanonicalCWD    string   `json:"-"`
 }
 
@@ -161,6 +162,7 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 				RuleID:          "exec.missing_subcommand",
 				Reason:          fmt.Sprintf("%s requires an allowlisted subcommand", bin),
 				RecommendedTool: "elevated_exec",
+				AllowedHint:     buildSubcommandHint(rule),
 				CanonicalCWD:    canonCWD,
 			}
 		}
@@ -176,6 +178,7 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 					RuleID:          "exec.script_not_allowlisted",
 					Reason:          fmt.Sprintf("%s run %q is not in allowed_scripts", bin, scriptName),
 					RecommendedTool: "elevated_exec",
+					AllowedHint:     slices.Clone(rule.AllowedScripts),
 					CanonicalCWD:    canonCWD,
 				}
 			}
@@ -186,6 +189,7 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 				RuleID:          "exec.subcommand_not_allowlisted",
 				Reason:          fmt.Sprintf("%s subcommand %q is not in auto_allow", bin, sub),
 				RecommendedTool: "elevated_exec",
+				AllowedHint:     buildSubcommandHint(rule),
 				CanonicalCWD:    canonCWD,
 			}
 		}
@@ -199,6 +203,7 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 				RuleID:          "exec.host_not_allowlisted",
 				Reason:          err.Error(),
 				RecommendedTool: "elevated_exec",
+				AllowedHint:     slices.Clone(rule.AllowHosts),
 				CanonicalCWD:    canonCWD,
 			}
 		}
@@ -316,6 +321,7 @@ func (e *Evaluator) EvaluateGit(action string, args []string, cwd string) EvalRe
 		RuleID:          "git.remote_or_rewrite",
 		Reason:          fmt.Sprintf("git %s requires human approval via elevated_git_remote", action),
 		RecommendedTool: "elevated_git_remote",
+		AllowedHint:     slices.Clone(p.Git.AutoAllow),
 		CanonicalCWD:    canonCWD,
 	}
 }
@@ -434,6 +440,18 @@ func matchDenyFlag(args, denyFlags []string) string {
 		}
 	}
 	return ""
+}
+
+func buildSubcommandHint(rule config.BinaryRule) []string {
+	hint := make([]string, 0, len(rule.Subcommands)+len(rule.AllowedScripts))
+	hint = append(hint, rule.Subcommands...)
+	for _, s := range rule.AllowedScripts {
+		hint = append(hint, "run "+s)
+	}
+	if len(hint) == 0 {
+		return nil
+	}
+	return hint
 }
 
 func extractSubcommand(args, leadingValueFlags []string) (string, int) {

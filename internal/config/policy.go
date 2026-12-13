@@ -228,11 +228,14 @@ func validate(p *Policy) error {
 
 // Store holds the active Policy atomically and supports fsnotify hot-reload.
 type Store struct {
-	path         string
-	writeMu      sync.Mutex
-	current      atomic.Pointer[Policy]
-	generation   atomic.Uint64
-	overrideMode atomic.Pointer[Mode]
+	path            string
+	writeMu         sync.Mutex
+	current         atomic.Pointer[Policy]
+	generation      atomic.Uint64
+	overrideMode    atomic.Pointer[Mode]
+	reloadMu        sync.RWMutex
+	lastReloadError string
+	lastReloadAt    time.Time
 }
 
 func NewStore(path string) (*Store, error) {
@@ -267,6 +270,20 @@ func (s *Store) Path() string {
 	return s.path
 }
 
+// LastReloadStatus returns the most recent hot-reload error (empty if last reload succeeded) and timestamp.
+func (s *Store) LastReloadStatus() (string, time.Time) {
+	s.reloadMu.RLock()
+	defer s.reloadMu.RUnlock()
+	return s.lastReloadError, s.lastReloadAt
+}
+
+func (s *Store) setReloadStatus(errMsg string) {
+	s.reloadMu.Lock()
+	s.lastReloadError = errMsg
+	s.lastReloadAt = time.Now()
+	s.reloadMu.Unlock()
+}
+
 // SetMode atomically updates the active runtime mode in memory and preserves it across hot-reloads.
 func (s *Store) SetMode(mode Mode) error {
 	switch mode {
@@ -283,6 +300,108 @@ func (s *Store) SetMode(mode Mode) error {
 	next := *cur
 	next.Mode = mode
 	s.current.Store(&next)
+	s.generation.Add(1)
+	return nil
+}
+
+// UpdateMode updates the active mode in memory immediately and, when backed by a policy.yaml file,
+// atomically persists the mode field on disk using yaml.v3 AST editing to preserve comments and 0600 permissions.
+func (s *Store) UpdateMode(mode Mode) error {
+	if err := s.SetMode(mode); err != nil {
+		return err
+	}
+	if s.path == "" {
+		return nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return fmt.Errorf("read policy file: %w", err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse policy yaml: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return errors.New("policy yaml root must be a mapping")
+	}
+	root := doc.Content[0]
+
+	found := false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "mode" {
+			valNode := root.Content[i+1]
+			valNode.Kind = yaml.ScalarNode
+			valNode.Tag = "!!str"
+			valNode.Value = string(mode)
+			valNode.Content = nil
+			found = true
+			break
+		}
+	}
+	if !found {
+		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "mode"}
+		valNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: string(mode)}
+		root.Content = append([]*yaml.Node{keyNode, valNode}, root.Content...)
+	}
+
+	var out strings.Builder
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return fmt.Errorf("encode policy yaml: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return fmt.Errorf("close yaml encoder: %w", err)
+	}
+	encoded := []byte(out.String())
+
+	p, err := Parse(encoded)
+	if err != nil {
+		return fmt.Errorf("validate updated policy: %w", err)
+	}
+
+	dir := filepath.Dir(s.path)
+	tmp, err := os.CreateTemp(dir, ".policy-*.yaml.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp policy file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp policy: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp policy: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp policy: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp policy: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return fmt.Errorf("atomic rename policy: %w", err)
+	}
+	cleanup = false
+
+	// Disk now holds the authoritative mode; clear runtime override so future manual
+	// edits to policy.yaml hot-reload cleanly.
+	s.overrideMode.Store(nil)
+	p.Mode = mode
+	s.current.Store(p)
 	s.generation.Add(1)
 	return nil
 }
@@ -465,6 +584,7 @@ func (s *Store) Watch(done <-chan struct{}) error {
 		reload := func() {
 			p, err := Load(s.path)
 			if err != nil {
+				s.setReloadStatus(err.Error())
 				log.Printf("[config] hot-reload failed (keeping previous policy): %v", err)
 				return
 			}
@@ -477,6 +597,7 @@ func (s *Store) Watch(done <-chan struct{}) error {
 			}
 			s.current.Store(p)
 			s.generation.Add(1)
+			s.setReloadStatus("")
 			log.Printf("[config] hot-reloaded policy from %s (mode=%s, workspaces=%d)", s.path, p.Mode, len(p.Workspaces))
 		}
 		for {

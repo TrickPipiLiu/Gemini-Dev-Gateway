@@ -42,6 +42,8 @@ type StatusResponse struct {
 	MCPRejectedRequests int64              `json:"mcp_rejected_requests"`
 	LastMCPRequestAt    string             `json:"last_mcp_request_at,omitempty"`
 	LastMCPRejectReason string             `json:"last_mcp_reject_reason,omitempty"`
+	LastReloadError     string             `json:"last_reload_error,omitempty"`
+	LastReloadAt        string             `json:"last_reload_at,omitempty"`
 }
 
 type ModeRequest struct {
@@ -49,7 +51,9 @@ type ModeRequest struct {
 }
 
 type ModeResponse struct {
-	Mode config.Mode `json:"mode"`
+	Mode         config.Mode `json:"mode"`
+	Persisted    bool        `json:"persisted"`
+	PersistError string      `json:"persist_error,omitempty"`
 }
 
 type StopJobRequest struct {
@@ -72,8 +76,10 @@ type BGLogsResponse struct {
 }
 
 type KillAllResponse struct {
-	Mode        config.Mode `json:"mode"`
-	StoppedJobs int         `json:"stopped_jobs"`
+	Mode         config.Mode `json:"mode"`
+	StoppedJobs  int         `json:"stopped_jobs"`
+	Persisted    bool        `json:"persisted"`
+	PersistError string      `json:"persist_error,omitempty"`
 }
 
 // Server exposes a local-only Unix Domain Socket (0600) control plane for the macOS MenuBar companion.
@@ -184,6 +190,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !snap.LastRequestAt.IsZero() {
 		lastReq = snap.LastRequestAt.UTC().Format(time.RFC3339)
 	}
+	reloadErr, reloadAt := s.store.LastReloadStatus()
+	lastReloadAt := ""
+	if !reloadAt.IsZero() {
+		lastReloadAt = reloadAt.UTC().Format(time.RFC3339)
+	}
 	resp := StatusResponse{
 		Version:             s.version,
 		ExePath:             s.exePath,
@@ -201,6 +212,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		MCPRejectedRequests: snap.RejectedRequests,
 		LastMCPRequestAt:    lastReq,
 		LastMCPRejectReason: snap.LastRejectReason,
+		LastReloadError:     reloadErr,
+		LastReloadAt:        lastReloadAt,
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -216,9 +229,18 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}
-	if err := s.store.SetMode(req.Mode); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	switch req.Mode {
+	case config.ModeAutoDev, config.ModeReviewAll, config.ModeReadOnly:
+	default:
+		http.Error(w, fmt.Sprintf("invalid mode %q (expected AUTO_DEV, REVIEW_ALL, or READ_ONLY)", req.Mode), http.StatusBadRequest)
 		return
+	}
+	persisted := s.store.Path() != ""
+	persistErr := ""
+	if err := s.store.UpdateMode(req.Mode); err != nil {
+		persisted = false
+		persistErr = err.Error()
+		log.Printf("[control] mode switched to %s in memory but persist failed: %v", req.Mode, err)
 	}
 	s.aud.Log(audit.Event{
 		Tool:     "control.mode",
@@ -226,9 +248,10 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 		Command:  string(req.Mode),
 		Decision: "AUTO_ALLOW",
 		RuleID:   "control.set_mode",
+		Error:    persistErr,
 	})
-	log.Printf("[control] mode switched to %s", req.Mode)
-	writeJSON(w, http.StatusOK, ModeResponse{Mode: req.Mode})
+	log.Printf("[control] mode switched to %s (persisted=%v)", req.Mode, persisted)
+	writeJSON(w, http.StatusOK, ModeResponse{Mode: req.Mode, Persisted: persisted, PersistError: persistErr})
 }
 
 func (s *Server) handleStopJob(w http.ResponseWriter, r *http.Request) {
@@ -369,8 +392,16 @@ func (s *Server) handleKillAll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Always lock memory and stop active jobs first so Kill Switch never fails due to disk I/O.
 	_ = s.store.SetMode(config.ModeReadOnly)
 	stopped := s.bg.StopAllActive()
+	persisted := s.store.Path() != ""
+	persistErr := ""
+	if err := s.store.UpdateMode(config.ModeReadOnly); err != nil {
+		persisted = false
+		persistErr = err.Error()
+		log.Printf("[control] KILL SWITCH persist failed (memory remains READ_ONLY): %v", err)
+	}
 	s.aud.Log(audit.Event{
 		Tool:      "control.kill_all",
 		Lane:      "CONTROL",
@@ -378,11 +409,14 @@ func (s *Server) handleKillAll(w http.ResponseWriter, r *http.Request) {
 		Decision:  "AUTO_ALLOW",
 		RiskLevel: "HIGH",
 		RuleID:    "control.kill_switch",
+		Error:     persistErr,
 	})
-	log.Printf("[control] KILL SWITCH activated: mode=READ_ONLY, stopped_bg_jobs=%d", stopped)
+	log.Printf("[control] KILL SWITCH activated: mode=READ_ONLY, stopped_bg_jobs=%d, persisted=%v", stopped, persisted)
 	writeJSON(w, http.StatusOK, KillAllResponse{
-		Mode:        config.ModeReadOnly,
-		StoppedJobs: stopped,
+		Mode:         config.ModeReadOnly,
+		StoppedJobs:  stopped,
+		Persisted:    persisted,
+		PersistError: persistErr,
 	})
 }
 

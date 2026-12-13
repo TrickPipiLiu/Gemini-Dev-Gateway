@@ -1,6 +1,7 @@
 package security
 
 import (
+	"context"
 	"crypto/subtle"
 	"fmt"
 	"log"
@@ -18,6 +19,42 @@ import (
 )
 
 const DefaultMaxHTTPBodyBytes int64 = 8 << 20 // 8 MB
+
+const ClientHeaderName = "X-GDG-Client"
+
+type clientContextKey struct{}
+
+// SanitizeClientName normalizes an incoming client identifier to [a-zA-Z0-9._-] (max 32 chars).
+func SanitizeClientName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(s) && b.Len() < 32; i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// WithClientName attaches a sanitized client identifier to ctx.
+func WithClientName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, clientContextKey{}, SanitizeClientName(name))
+}
+
+// ClientNameFromContext returns the client identifier stored in ctx (empty if unset).
+func ClientNameFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(clientContextKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
 
 // MCPStatsSnapshot is a point-in-time view of MCP HTTP ingress activity.
 type MCPStatsSnapshot struct {
@@ -141,8 +178,12 @@ func HTTPGuardDynamicWithStats(listenAddr string, authTokenEnvFn func() string, 
 		if maxBodyBytes > 0 && r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		}
+		clientName := SanitizeClientName(r.Header.Get(ClientHeaderName))
+		if clientName == "" {
+			clientName = "http"
+		}
 		stats.RecordAllowed()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(WithClientName(r.Context(), clientName)))
 	})
 }
 
