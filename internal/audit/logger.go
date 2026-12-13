@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,6 +141,60 @@ func (l *Logger) RecentEvents(limit int) []Event {
 	out := make([]Event, limit)
 	copy(out, l.recentAll[start:])
 	return out
+}
+
+// QueryEvents filters the in-memory audit buffer (up to 200 recent events) and returns matching
+// events ordered newest-first.
+func (l *Logger) QueryEvents(limit int, decision, client, query string) []Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	dec := strings.ToLower(strings.TrimSpace(decision))
+	cli := strings.ToLower(strings.TrimSpace(client))
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	out := make([]Event, 0, min(limit, len(l.recentAll)))
+	for i := len(l.recentAll) - 1; i >= 0 && len(out) < limit; i-- {
+		ev := l.recentAll[i]
+		if dec != "" && dec != "all" {
+			if dec == "alerts" {
+				if ev.Decision == "AUTO_ALLOW" {
+					continue
+				}
+			} else if strings.ToLower(ev.Decision) != dec {
+				continue
+			}
+		}
+		if cli != "" && strings.ToLower(ev.Client) != cli {
+			continue
+		}
+		if q != "" && !eventMatchesQuery(ev, q) {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func eventMatchesQuery(ev Event, q string) bool {
+	if strings.Contains(strings.ToLower(ev.Tool), q) ||
+		strings.Contains(strings.ToLower(ev.Command), q) ||
+		strings.Contains(strings.ToLower(ev.CWD), q) ||
+		strings.Contains(strings.ToLower(ev.RuleID), q) ||
+		strings.Contains(strings.ToLower(ev.Reason), q) ||
+		strings.Contains(strings.ToLower(ev.Error), q) ||
+		strings.Contains(strings.ToLower(ev.Client), q) {
+		return true
+	}
+	for _, a := range ev.Args {
+		if strings.Contains(strings.ToLower(a), q) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *Logger) Path() string {

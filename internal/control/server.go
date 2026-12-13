@@ -35,6 +35,8 @@ type StatusResponse struct {
 	PolicyPath          string             `json:"policy_path"`
 	AuditLogPath        string             `json:"audit_log_path"`
 	Workspaces          []string           `json:"workspaces"`
+	HardDenyPaths       []string           `json:"hard_deny_paths,omitempty"`
+	ExtraPaths          []string           `json:"extra_paths,omitempty"`
 	ActiveBGJobs        int                `json:"active_bg_jobs"`
 	BGJobs              []runner.BGJobInfo `json:"bg_jobs"`
 	RecentEvents        []audit.Event      `json:"recent_events"`
@@ -82,6 +84,20 @@ type KillAllResponse struct {
 	PersistError string      `json:"persist_error,omitempty"`
 }
 
+type ProfilesResponse struct {
+	Profiles []config.ProfileStatus `json:"profiles"`
+}
+
+type ProfileMutationRequest struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+type AuditQueryResponse struct {
+	Events []audit.Event `json:"events"`
+	Total  int           `json:"total"`
+}
+
 // Server exposes a local-only Unix Domain Socket (0600) control plane for the macOS MenuBar companion.
 type Server struct {
 	sockPath     string
@@ -116,6 +132,8 @@ func NewServer(sockPath string, store *config.Store, eval *policy.Evaluator, bg 
 	mux.HandleFunc("/v1/status", s.handleStatus)
 	mux.HandleFunc("/v1/mode", s.handleMode)
 	mux.HandleFunc("/v1/workspaces", s.handleWorkspaces)
+	mux.HandleFunc("/v1/profiles", s.handleProfiles)
+	mux.HandleFunc("/v1/audit", s.handleAudit)
 	mux.HandleFunc("/v1/bg/stop", s.handleStopJob)
 	mux.HandleFunc("/v1/bg/logs", s.handleBGLogs)
 	mux.HandleFunc("/v1/kill-all", s.handleKillAll)
@@ -205,6 +223,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		PolicyPath:          s.store.Path(),
 		AuditLogPath:        s.aud.Path(),
 		Workspaces:          s.eval.PathGuard().Workspaces(),
+		HardDenyPaths:       p.HardDenyPaths,
+		ExtraPaths:          p.ExtraPaths,
 		ActiveBGJobs:        s.bg.ActiveCount(),
 		BGJobs:              s.bg.List(),
 		RecentEvents:        s.aud.RecentEvents(15),
@@ -418,6 +438,63 @@ func (s *Server) handleKillAll(w http.ResponseWriter, r *http.Request) {
 		Persisted:    persisted,
 		PersistError: persistErr,
 	})
+}
+
+func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, ProfilesResponse{Profiles: s.store.ListProfiles()})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+		var req ProfileMutationRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json body", http.StatusBadRequest)
+			return
+		}
+		req.ID = strings.TrimSpace(req.ID)
+		if req.ID == "" {
+			http.Error(w, "profile id is required", http.StatusBadRequest)
+			return
+		}
+		updated, err := s.store.SetProfileEnabled(req.ID, req.Enabled)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		state := "disable"
+		if req.Enabled {
+			state = "enable"
+		}
+		s.aud.Log(audit.Event{
+			Tool:     "control.profiles",
+			Lane:     "CONTROL",
+			Command:  state + " " + req.ID,
+			Decision: "AUTO_ALLOW",
+			RuleID:   "control.profiles." + state,
+		})
+		log.Printf("[control] stack profile %s %s", req.ID, state)
+		writeJSON(w, http.StatusOK, ProfilesResponse{Profiles: updated})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 200
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	decision := r.URL.Query().Get("decision")
+	client := r.URL.Query().Get("client")
+	q := r.URL.Query().Get("q")
+	events := s.aud.QueryEvents(limit, decision, client, q)
+	writeJSON(w, http.StatusOK, AuditQueryResponse{Events: events, Total: len(events)})
 }
 
 // writeJSON marshals upfront and sets explicit Content-Length so HTTP/1.1 clients never hit chunked framing.
