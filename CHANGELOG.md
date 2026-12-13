@@ -6,10 +6,25 @@
 
 ## [Unreleased]
 
-### 新增与优化
+## [0.6.0] - 2026-12-13
+
+### 新增
+- **纯原生零依赖应用内自动更新引擎**：`AppUpdateChecker` / `AppUpdateDownloader` / `AppUpdateSecurity` 全链路实现启动 5 秒首检、每 12 小时巡检 GitHub Releases、后台静默下载、强制 SHA-256 完整性校验、Bundle ID 与 `codesign --deep --strict` 复核、签名迁移防降级、`/Applications` 提权替换与失败回滚，并在存在运行中后台任务时二次确认。
+- **四类 MCP 客户端自动探测与 Diff 写入**：新增 `MCPClientKind` / `ClientConfigDetector`，自动识别 Gemini for Mac、Cursor、Claude Desktop、Antigravity（Gemini CLI）的安装与配置状态；对支持 JSON 写入的客户端提供写入前 Diff 预览、自动备份与 `--client` 归因标签，并检测 Gemini 原生本地 MCP 与 Antigravity 全局配置的冲突。
+- **技术栈预设包（Stack Profile）管理**：新增 `internal/config/profiles.go` 与 UDS `GET/POST /v1/profiles`，内置 Go / Rust / Swift / Node / .NET / Python / 只读 CLI 等经过安全评审的 AST 允许清单包，支持一键启停并显式剔除 `go run`、`cargo install` 等高危子命令。
+- **内存审计检索与客户端归因**：`audit.Event` 新增 `client` 字段，审计日志支持按客户端 / 决策 / 关键词过滤的 `GET /v1/audit`；菜单栏新增独立 **审计搜索** 页，可在不读取原始 `audit.jsonl` 的情况下定位拦截与放行记录。
+- **菜单栏视图拆分与原生通知**：将 1000+ 行的 `GDGMenuBarApp.swift` 拆分为 `PopoverView`、`WorkspacesTabView`、`ProfilesTabView`、`AuditSearchTabView`、`ClientsTabView`、`EventRowView` 与独立 `SettingsWindowView`，新增 `NotificationManager` 系统通知与配置热重载失败告警。
+- **零终端一行命令安装**：新增仓库根目录 `install.sh`，自动查询 `/releases/latest`、校验 URL 白名单 / SHA-256 / Bundle ID / 代码签名，原子替换安装并支持可选本机证书重签。
+
+### 修复与优化
+- **运行模式持久化**：`POST /v1/mode` 与 Kill Switch 在切换内存模式的同时将 `mode:` 写回 `policy.yaml`（`fsync` + `0600` + 原子改名），并返回 `persisted` / `persist_error`；磁盘热重载继续保留运行时模式覆盖，冲突时输出告警。
+- **`dev_fs_edit` v2**：新增 `start_line` / `end_line` / `line_numbers` 区间读取（10 MB 上限、256 KB 内联输出）与最多 20 段按序唯一匹配的 `multi_patch`，全部保留符号链接防护、写前 `Lstat` 校验与原子落盘。
 - **自动同步 `~/.local/bin/gdg` 实体二进制**：`DaemonBootstrapper` 启动/升级及 `scripts/install-menubar.sh` 安装时通过 SHA-256 比对自动将内置 `gdg` 原子复制至 `~/.local/bin/gdg`（非软链接，直接命中 Gemini for Mac 默认 Seatbelt 沙盒白名单并杜绝旧版本残留）。
-- **适配 Gemini for Mac 原生 Direct Local MCP 接入**：菜单栏配置检测新增识别 `com.google.GeminiMacOS` 本地 MCP 注册开关及实时请求活跃态（消除原生 UI 注册后误弹“尚未接入”引导条）；引导条与设置菜单升级为一键复制本地 MCP 启动命令（`~/.local/bin/gdg proxy-stdio`）及 stdio JSON 配置。
-- **同步中英文接入文档**：更新 `README.md`、`README.en.md`、`DESIGN.md` 与 `docs/DESIGN.en.md`，对齐 Gemini for Mac `1.153.4+` 原生本地 MCP UI 注册流程与多客户端共存规范。
+- **适配 Gemini for Mac 原生 Direct Local MCP 接入**：菜单栏配置检测新增识别 `com.google.GeminiMacOS` 本地 MCP 注册开关及实时请求活跃态（消除原生 UI 注册后误弹“尚未安装”引导条）；引导条与设置菜单升级为一键复制本地 MCP 启动命令（`~/.local/bin/gdg proxy-stdio`）及 stdio JSON 配置。
+
+### 文档与发布
+- **中英文文档同步 v0.6.0**：更新 `README.md`、`README.en.md`、`DESIGN.md`、`docs/DESIGN.en.md`、`SECURITY.md` 与 `docs/SECURITY.en.md`，补齐自动更新、多客户端探测、预设包与审计检索说明。
+- **发布流程规范化**：新增 `docs/RELEASE_NOTES.md`、`docs/RELEASE_WORKFLOW.md`、标签触发的 `.github/workflows/release.yml` 与 `scripts/release.sh` 文档一致性门禁，`docs/*` 与 `*.md` 改动不再占用 macOS CI Runner。
 
 ## [0.5.0] - 2026-12-12
 

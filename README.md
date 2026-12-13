@@ -23,7 +23,15 @@
 
 ## macOS 安装方式
 
-### 方式一：DMG 安装镜像（推荐）
+### 方式一：终端一行命令安装（推荐）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/Gemini-Dev-Gateway/main/install.sh | bash
+```
+
+> 自动查询最新 Release、校验 URL 白名单 / SHA-256 / Bundle ID / 代码签名并原子安装（`/Applications` 不可写时回落至 `~/Applications`）；如需使用本机证书重签，可追加 `-s -- --sign-identity "你的证书名称"`。
+
+### 方式二：DMG 安装镜像
 
 1. 从 [Releases](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases) 下载（或本地执行 `make dmg` 构建）`Gemini-Dev-Gateway.dmg`。
 2. 打开 DMG，将 **Gemini Dev Gateway.app** 拖入 **Applications（应用程序）**。
@@ -38,7 +46,7 @@
 > xattr -dr com.apple.quarantine "/Applications/Gemini Dev Gateway.app"
 > ```
 
-### 方式二：从源码本地编译并安装
+### 方式三：从源码本地编译并安装
 
 ```bash
 make install
@@ -48,10 +56,10 @@ make install
 正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
 
 ```bash
-GDG_VERSION=0.5.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.6.0 GDG_BUILD=1 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
-### 方式三：无 UI 纯 CLI LaunchAgent 模式
+### 方式四：无 UI 纯 CLI LaunchAgent 模式
 
 ```bash
 bash scripts/install-launchd.sh
@@ -120,11 +128,13 @@ make swift
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-更多技术文档请参阅 [架构设计文档](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md)、[v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md) 与 [v0.5.0 上线复盘与深度治理方案](docs/V050_REMEDIATION_PLAN.md)。
+更多技术文档请参阅 [架构设计文档](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md)、[v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md)、[v0.5.0 上线复盘与深度治理方案](docs/V050_REMEDIATION_PLAN.md) 与 [v0.6.0 产品体验评审与架构演进 RFC](docs/RFC_V060_EVOLUTION.md)。
 
 ## 社区与治理
 
 - [CHANGELOG.md](CHANGELOG.md) — 版本变更记录
+- [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) — 当前版本发布说明
+- [docs/RELEASE_WORKFLOW.md](docs/RELEASE_WORKFLOW.md) — 开发、提交与标准化发版规范
 - [CONTRIBUTING.md](CONTRIBUTING.md)（[English](docs/CONTRIBUTING.en.md)）— 贡献指南与核心安全不变量
 - [SECURITY.md](SECURITY.md)（[English](docs/SECURITY.en.md)）— 威胁模型与漏洞披露策略
 - [LICENSE](LICENSE) — MIT 开源许可证

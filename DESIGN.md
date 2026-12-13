@@ -1,9 +1,9 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.5）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.6）
 
 **简体中文** | [English](docs/DESIGN.en.md)
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
-- **版本**：`v1.5`（已同步 v0.5.0 `gdg proxy-stdio` 多客户端桥接、MCP 接入可观测性与菜单栏双层连通态、UTF-8 安全截断、安全内核加固、真循环 `RingBuffer` 与端侧变更串行化）
+- **版本**：`v1.6`（已同步 v0.6.0 纯原生自动更新引擎、多客户端配置探测与 Diff 写入、技术栈预设包与 `/v1/profiles`、内存审计检索 `/v1/audit`、模式持久化、`dev_fs_edit` v2 与菜单栏视图拆分）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -300,20 +300,26 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 Gemini-Dev-Gateway/
 ├── README.md                        # 开源安装、安全信任边界与验证说明（简体中文）
 ├── README.en.md                     # 开源安装、安全信任边界与验证说明（English）
-├── DESIGN.md                        # 本架构设计文档（v1.4，简体中文）
+├── DESIGN.md                        # 本架构设计文档（v1.6，简体中文）
 ├── docs/
-│   ├── DESIGN.en.md                 # 架构设计文档（v1.4，English）
+│   ├── DESIGN.en.md                 # 架构设计文档（v1.6，English）
 │   ├── CONTRIBUTING.en.md           # 贡献指南（English）
 │   ├── SECURITY.en.md               # 安全策略（English）
 │   ├── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
-│   └── UI_OPTIMIZATION_PLAN.md      # v0.4.0 菜单栏应用 UI/UX 深度优化方案
+│   ├── UI_OPTIMIZATION_PLAN.md      # v0.4.0 菜单栏应用 UI/UX 深度优化方案
+│   ├── V050_REMEDIATION_PLAN.md     # v0.5.0 上线复盘与深度治理方案
+│   ├── RFC_V060_EVOLUTION.md        # v0.6.0 产品体验评审与架构演进 RFC
+│   ├── RELEASE_NOTES.md             # 当前版本发布说明（Git 标签附注与 GitHub Release 正文）
+│   └── RELEASE_WORKFLOW.md          # 开发、提交与标准化发版规范
 ├── LICENSE                          # MIT 开源许可证
 ├── SECURITY.md                      # 安全威胁模型与漏洞披露策略
 ├── CONTRIBUTING.md                  # 贡献指南与核心安全不变量
 ├── CHANGELOG.md                     # 版本变更日志
 ├── Makefile                         # 标准构建与验证快捷命令
+├── install.sh                       # 一行命令安装/升级：白名单 URL + SHA-256 + Bundle ID + codesign
 ├── .github/
-│   ├── workflows/ci.yml             # macOS GitHub Actions CI（go vet/test -race + swift release）
+│   ├── workflows/ci.yml             # macOS CI（go vet/test -race + swift build/test）
+│   ├── workflows/release.yml        # v* 标签发版：校验版本/文档一致 → 构建 → 发布 4 个资产
 │   ├── ISSUE_TEMPLATE/              # Bug Report（含脱敏诊断粘贴栏）与 Feature Request 模板
 │   └── PULL_REQUEST_TEMPLATE.md     # PR 验收清单模板
 ├── go.mod
@@ -327,6 +333,7 @@ Gemini-Dev-Gateway/
 ├── internal/
 │   ├── config/
 │   │   ├── policy.go                # policy.yaml 结构、Fail-Closed 校验、默认值与 fsnotify 热加载
+│   │   ├── profiles.go              # 技术栈预设包（Stack Profile）AST 允许清单与启停
 │   │   └── policy_test.go           # 热重载、模式覆盖保留与非法配置单测
 │   ├── security/
 │   │   ├── security.go              # HTTPGuardDynamic（Host/Origin/恒定时间 Token/MaxBytesReader）、PathGuard、密钥脱敏
@@ -341,7 +348,7 @@ Gemini-Dev-Gateway/
 │   │   └── p0_security_test.go
 │   ├── runner/
 │   │   ├── exec.go                  # Direct execve、PATH/环境合成、4MB 捕获上限、超时与 4KB+12KB 截断
-│   │   ├── fs.go                    # os.Lstat 防符号链接、5MB 上限、原子写与唯一匹配 patch
+│   │   ├── fs.go                    # os.Lstat 防符号链接、5MB 写上限、区间读取与最多 20 段原子 multi_patch
 │   │   ├── bg.go                    # PGID 后台进程托管、1MB 环形缓冲与已退出任务自动 GC
 │   │   ├── runner_test.go
 │   │   └── p0_security_test.go
@@ -349,7 +356,7 @@ Gemini-Dev-Gateway/
 │   │   ├── logger.go                # 0600 权限 JSONL 审计日志、全字段脱敏、单调 Seq 与轮转
 │   │   └── logger_test.go
 │   ├── control/
-│   │   ├── server.go                # 仅 Unix Socket（0600）：/v1/status、/v1/mode、/v1/workspaces、/v1/bg/stop、/v1/bg/logs、/v1/kill-all
+│   │   ├── server.go                # 仅 Unix Socket（0600）：/v1/status、/v1/mode、/v1/workspaces、/v1/profiles、/v1/audit、/v1/bg/stop、/v1/bg/logs、/v1/kill-all
 │   │   ├── server_test.go
 │   │   └── workspaces_test.go       # 工作区安全边界校验、注释保留原子写回与 /v1/bg/logs 单测
 │   └── mcpserver/
@@ -362,6 +369,7 @@ Gemini-Dev-Gateway/
 │   ├── build-app.sh                 # 编译 Go+Swift、动态版本打标、由内向外分层签名组装自包含 .app
 │   ├── build-dmg.sh                 # 生成标准拖拽安装镜像 dist/Gemini-Dev-Gateway.dmg
 │   ├── install-menubar.sh           # 停服 + 暂存原子替换安装至 /Applications/Gemini Dev Gateway.app
+│   ├── release.sh                   # 标准化发版：--bump 同步版本/构建号、--check 全量门禁、--tag 附注标签
 │   ├── install-launchd.sh           # 无 UI 纯 CLI 模式安装脚本（~/.local/bin/gdg）
 │   ├── uninstall.sh                 # 清理应用、LaunchAgent 与遗留登录项（支持 --purge）
 │   ├── generate-icon.swift          # 零依赖 CoreGraphics 矢量生成 AppIcon.icns 与 AppIcon.png
@@ -374,13 +382,19 @@ Gemini-Dev-Gateway/
         ├── Resources/
         │   ├── AppIcon.icns
         │   └── AppIcon.png
-        └── Sources/GDGMenuBar/
-            ├── GDGMenuBarApp.swift
-            ├── GatewayStore.swift
-            ├── DaemonBootstrapper.swift
-            ├── MenuBarIconRenderer.swift
-            ├── UnixSocketClient.swift
-            └── L10n.swift
+        └── Sources/
+            ├── GDGMenuBar/
+            │   ├── GDGMenuBarApp.swift
+            │   ├── GatewayStore.swift
+            │   ├── DaemonBootstrapper.swift
+            │   ├── NotificationManager.swift
+            │   ├── MenuBarIconRenderer.swift
+            │   ├── UnixSocketClient.swift
+            │   ├── L10n.swift
+            │   └── Views/              # Popover / Workspaces / Profiles / AuditSearch / Clients / Settings 拆分视图
+            └── GDGMenuBarCore/
+                ├── ClientConfigDetector.swift  # 四类 MCP 客户端安装/配置探测、Diff 预览与备份写入
+                └── Updater/            # AppUpdateChecker / Downloader / Security / Models（原生自动更新引擎）
 ```
 
 ---
@@ -456,4 +470,11 @@ Gemini-Dev-Gateway/
 - **单元测试与静态检查**：`go vet ./...` 零警告；`go test -race ./...` 全部 7 个核心包（`audit`、`config`、`control`、`mcpserver`、`policy`、`runner`、`security`）全绿。
 - **构建与签名**：`swift build -c release` 零警告；`scripts/build-dmg.sh` 由内向外分层签名并通过 `codesign --verify --deep --strict`。
 - **单实例与升级收敛**：LaunchAgent `KeepAlive=true`；`scripts/install-menubar.sh` 采用「先 `bootout` 停服 + 暂存原子替换 + 拉起新版 App」流程，Finder DMG 拖拽覆盖后由 `DaemonBootstrapper` 通过 `CryptoKit.SHA256` 自动检测旧 inode 并平滑重启守护进程。
-- **变更生效方式**：仅改策略无需重启（`fsnotify` 热重载且保留运行时模式覆盖）；二进制更新可通过 DMG 拖拽或 `scripts/install-menubar.sh` 自动生效；客户端工具清单变更需重启 Gemini for Mac。
+- **变更生效方式**：仅改策略无需重启（`fsnotify` 热重载且保留运行时模式覆盖）；二进制更新可通过 DMG 拖拽、`scripts/install-menubar.sh` 或应用内自动更新生效；客户端工具清单变更需重启 Gemini for Mac。
+
+### 10.6 v0.6.0 产品体验与发布工程增量
+- **纯原生自动更新**：新增 `AppUpdateChecker` / `AppUpdateDownloader` / `AppUpdateSecurity` / `AppUpdateModels`，启动 5 秒首检、每 12 小时巡检，后台静默下载并强制 SHA-256 + Bundle ID + `codesign --deep --strict` + 签名迁移防降级校验，经 `/bin/bash` 原子替换脚本完成重启更新，提权失败自动回滚；发版资产固定为 `Gemini-Dev-Gateway-v<ver>.zip` 与精确配对的 `.zip.sha256`。
+- **多客户端接入可运维化**：`ClientConfigDetector` 探测 Gemini for Mac / Cursor / Claude Desktop / Antigravity（Gemini CLI）的安装与配置状态，对支持 JSON 的客户端提供 Diff 预览、自动备份与原子写入，`gdg proxy-stdio --client <tag>` 将客户端标识透传至审计事件。
+- **控制面与策略能力**：新增 `GET/POST /v1/profiles`（技术栈预设包启停）与 `GET /v1/audit`（按客户端 / 决策 / 关键词检索内存审计）；`POST /v1/mode` 与 Kill Switch 将 `mode:` 原子写回 `policy.yaml` 并返回 `persisted` / `persist_error`；`dev_fs_edit` 新增区间读取（`start_line` / `end_line` / `line_numbers`）与最多 20 段 `multi_patch`。
+- **菜单栏工程化**：千行 `GDGMenuBarApp.swift` 拆分为 `PopoverView`、`WorkspacesTabView`、`ProfilesTabView`、`AuditSearchTabView`、`ClientsTabView`、`EventRowView`、`SettingsWindowView`，新增 `NotificationManager` 通知与热重载失败告警。
+- **发布工程**：新增 `install.sh` 一行安装、`scripts/release.sh`（`--bump` / `--check` / `--tag`）、`docs/RELEASE_NOTES.md`、`docs/RELEASE_WORKFLOW.md` 与 `.github/workflows/release.yml`；`scripts/build-app.sh` 引入 `BASE_VERSION` + `BASE_BUILD` 单一版本来源，`release.yml` 校验标签、版本、发布说明与文档支持表一致后发布 4 个资产。

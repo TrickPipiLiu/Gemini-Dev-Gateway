@@ -23,7 +23,15 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 
 ## macOS Installation
 
-### Option 1: DMG Installer (Recommended)
+### Option 1: One-Line Terminal Install (Recommended)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/Gemini-Dev-Gateway/main/install.sh | bash
+```
+
+> Queries the latest Release, verifies URL allowlist / SHA-256 / Bundle ID / code signature, and installs atomically (`/Applications` with fallback to `~/Applications`). Append `-s -- --sign-identity "Your Certificate Name"` to re-sign with a local certificate.
+
+### Option 2: DMG Installer
 
 1. Download from [Releases](https://github.com/TrickPipiLiu/Gemini-Dev-Gateway/releases) (or build locally via `make dmg`) `Gemini-Dev-Gateway.dmg`.
 2. Open the DMG and drag **Gemini Dev Gateway.app** into **Applications**.
@@ -38,7 +46,7 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 > xattr -dr com.apple.quarantine "/Applications/Gemini Dev Gateway.app"
 > ```
 
-### Option 2: Build & Install Locally from Source
+### Option 3: Build & Install Locally from Source
 
 ```bash
 make install
@@ -47,10 +55,10 @@ make install
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.5.0 GDG_BUILD=100 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.6.0 GDG_BUILD=1 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
-### Option 3: Headless CLI-Only LaunchAgent (No Menu Bar App)
+### Option 4: Headless CLI-Only LaunchAgent (No Menu Bar App)
 
 ```bash
 bash scripts/install-launchd.sh
@@ -119,11 +127,13 @@ Regenerate the vector macOS app icon (`AppIcon.icns` + `AppIcon.png`):
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification, and [docs/V050_REMEDIATION_PLAN.md](docs/V050_REMEDIATION_PLAN.md) for the v0.5.0 post-launch remediation plan.
+See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification, [docs/V050_REMEDIATION_PLAN.md](docs/V050_REMEDIATION_PLAN.md) for the v0.5.0 post-launch remediation plan, and [docs/RFC_V060_EVOLUTION.md](docs/RFC_V060_EVOLUTION.md) for the v0.6.0 product review & architecture evolution RFC.
 
 ## Community & Governance
 
 - [CHANGELOG.md](CHANGELOG.md) — Release history
+- [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) — Release notes for the current version
+- [docs/RELEASE_WORKFLOW.md](docs/RELEASE_WORKFLOW.md) — Development, commit, and standardized release workflow
 - [Contributing (EN)](docs/CONTRIBUTING.en.md) ([简体中文](CONTRIBUTING.md)) — Development setup and security invariants
 - [Security Policy (EN)](docs/SECURITY.en.md) ([简体中文](SECURITY.md)) — Threat model and vulnerability disclosure policy
 - [LICENSE](LICENSE) — MIT License

@@ -34,8 +34,37 @@ make dmg
 4. **Open-Source Hygiene**: Never commit personal usernames, absolute home paths, API tokens, or local `policy.yaml` files.
 5. **macOS 13 Compatibility**: Keep SwiftUI APIs compatible with `LSMinimumSystemVersion = 13.0` (`Package.swift` `.macOS(.v13)`).
 
+## Commit Message Convention
+
+Use **Conventional Commits** with a concise description: `<type>(<scope>): <summary>`, e.g. `feat(policy): ...`, `fix(ui): ...`, `docs: ...`, `ci(release): ...`.
+
+## Pre-Commit Local Gate
+
+```bash
+# 1. Go static checks and race-enabled unit tests
+make vet
+make test
+
+# 2. Swift build and unit tests
+make swift
+(cd macos/GDGMenuBar && swift test)
+
+# 3. Shell syntax (run whenever install.sh or scripts/*.sh change)
+bash -n install.sh scripts/build-app.sh scripts/build-dmg.sh scripts/release.sh
+```
+
+## Docs & Version Sync
+
+Any user-facing feature, shortcut, interaction, or release-process change must update, in the same change:
+
+- `README.md` and `README.en.md`
+- `CHANGELOG.md` and the matching `docs/RELEASE_NOTES.md` (when releasing)
+- The supported-version tables in `SECURITY.md` and `docs/SECURITY.en.md` (minor/major releases)
+- Relevant `docs/` design documents
+
 ## Pull Requests
 
-- Use clear, descriptive commit messages (Conventional Commits recommended, e.g., `feat(policy): ...`, `fix(ui): ...`, `docs: ...`).
+- Fill in `.github/PULL_REQUEST_TEMPLATE.md` and wait for `.github/workflows/ci.yml` to pass before merging into `main`.
 - Add unit tests for any new policy rule, AST check, or control-plane endpoint.
 - Ensure `make vet`, `make test`, and `make swift` pass with zero warnings before opening a PR.
+- **Formal releases and hotfixes**: follow [Release Workflow (docs/RELEASE_WORKFLOW.md)](RELEASE_WORKFLOW.md) and use `./scripts/release.sh --bump` / `--check` / `--tag` step by step.
