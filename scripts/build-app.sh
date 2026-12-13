@@ -6,12 +6,32 @@ PKG_DIR="${REPO_ROOT}/macos/GDGMenuBar"
 DIST_DIR="${REPO_ROOT}/dist"
 APP_NAME="Gemini Dev Gateway.app"
 APP_DIR="${DIST_DIR}/${APP_NAME}"
-BASE_VERSION="0.5.0"
+BASE_VERSION="0.6.0"
 GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "dev")"
 BUILD_TS="$(date +%Y%m%d.%H%M%S)"
 VERSION="${GDG_VERSION:-${BASE_VERSION}-${GIT_SHA}}"
 BUILD_NUM="${GDG_BUILD:-${BUILD_TS}}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+EMIT_ZIP=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --zip)
+      EMIT_ZIP=true
+      ;;
+    --release-version)
+      VERSION="${GDG_VERSION:-${BASE_VERSION}}"
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--zip] [--release-version]"
+      exit 0
+      ;;
+    *)
+      echo "Error: unknown argument: ${arg}" >&2
+      exit 1
+      ;;
+  esac
+done
 
 echo "==> Building gdg daemon (Go)..."
 cd "${REPO_ROOT}"
@@ -96,3 +116,17 @@ codesign "${CODESIGN_FLAGS[@]}" "${APP_DIR}"
 touch "${APP_DIR}"
 
 echo "==> Built: ${APP_DIR} (v${VERSION} build ${BUILD_NUM})"
+
+if [[ "${EMIT_ZIP}" == "true" ]]; then
+  ZIP_NAME="Gemini-Dev-Gateway-v${VERSION}.zip"
+  ZIP_PATH="${DIST_DIR}/${ZIP_NAME}"
+  SHA_PATH="${ZIP_PATH}.sha256"
+  rm -f "${ZIP_PATH}" "${SHA_PATH}"
+  echo "==> Packaging flat self-update ZIP: ${ZIP_PATH}..."
+  (
+    cd "${DIST_DIR}"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${ZIP_PATH}"
+    /usr/bin/shasum -a 256 "${ZIP_NAME}" > "${SHA_PATH}"
+  )
+  echo "==> SHA-256: $(cat "${SHA_PATH}")"
+fi
