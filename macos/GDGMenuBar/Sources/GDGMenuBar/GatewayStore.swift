@@ -158,6 +158,9 @@ final class GatewayStore: ObservableObject {
     init() {
         let sockPath = NSString(string: "~/.local/run/gdg.sock").expandingTildeInPath
         self.client = UnixSocketClient(socketPath: sockPath)
+        Task.detached(priority: .utility) {
+            DaemonBootstrapper.syncLocalBinIfNeeded()
+        }
         refreshLoginItemState()
         refreshMCPConfigState()
         refresh()
@@ -475,7 +478,7 @@ final class GatewayStore: ObservableObject {
             "Uptime: \(uptimeSec)s",
             "Workspaces Configured: \(workspaces.count)",
             "Active Background Jobs: \(activeBGJobs)",
-            "Gemini MCP Config Detected: \(mcpConfigured)",
+            "Gemini MCP Config Detected: \(mcpConfigured || mcpTotalRequests > 0)",
             "MCP Requests: total=\(mcpTotalRequests), rejected=\(mcpRejectedRequests)",
             "Last MCP Request: \(lastMCPRequestAt.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
             "Launch at Login: \(loginState)",

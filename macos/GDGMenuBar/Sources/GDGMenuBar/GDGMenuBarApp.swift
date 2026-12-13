@@ -36,6 +36,7 @@ struct PopoverView: View {
     @State private var killArmed: Bool = false
     @State private var copiedID: String?
     @State private var copiedBanner: Bool = false
+    @State private var copiedJSONBanner: Bool = false
     @State private var copiedDiag: Bool = false
     @State private var mcpBannerDismissed: Bool = false
     @State private var activityFilter: ActivityFilter = .all
@@ -75,7 +76,7 @@ struct PopoverView: View {
 
             heroModeSection
 
-            if !store.mcpConfigured && !mcpBannerDismissed {
+            if !store.mcpConfigured && store.mcpTotalRequests == 0 && !mcpBannerDismissed {
                 mcpOnboardingBanner
             }
 
@@ -308,15 +309,15 @@ struct PopoverView: View {
 
             HStack(spacing: 6) {
                 Button {
-                    copyMCPConfig()
+                    copyLocalMCPCommand()
                     copiedBanner = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         copiedBanner = false
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: copiedBanner ? "checkmark" : "doc.on.doc")
-                        Text(copiedBanner ? l10n.copied : l10n.copyJSON)
+                        Image(systemName: copiedBanner ? "checkmark" : "terminal")
+                        Text(copiedBanner ? l10n.copied : l10n.copyCommand)
                     }
                     .font(.caption2.weight(.medium))
                 }
@@ -324,8 +325,18 @@ struct PopoverView: View {
                 .tint(.blue)
                 .controlSize(.mini)
 
-                Button(l10n.openConfig) {
-                    openGeminiMCPConfig()
+                Button {
+                    copyStdioMCPConfig()
+                    copiedJSONBanner = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copiedJSONBanner = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedJSONBanner ? "checkmark" : "doc.on.doc")
+                        Text(copiedJSONBanner ? l10n.copied : l10n.copyJSON)
+                    }
+                    .font(.caption2)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -707,8 +718,12 @@ struct PopoverView: View {
 
                 Divider()
 
-                Button(l10n.copyMCPConfig) {
-                    copyMCPConfig()
+                Button(l10n.copyMCPCommandMenu) {
+                    copyLocalMCPCommand()
+                }
+
+                Button(l10n.copyStdioConfigMenu) {
+                    copyStdioMCPConfig()
                 }
 
                 Button(l10n.copyDiagnostics) {
@@ -777,9 +792,16 @@ struct PopoverView: View {
         }
     }
 
-    private func copyMCPConfig() {
+    private func copyLocalMCPCommand() {
+        DaemonBootstrapper.syncLocalBinIfNeeded()
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(DaemonBootstrapper.geminiMCPConfigSnippet, forType: .string)
+        NSPasteboard.general.setString(DaemonBootstrapper.geminiLocalMCPCommand, forType: .string)
+    }
+
+    private func copyStdioMCPConfig() {
+        DaemonBootstrapper.syncLocalBinIfNeeded()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(DaemonBootstrapper.stdioMCPConfigSnippet, forType: .string)
     }
 
     private func copyDiagnostics() {
@@ -788,20 +810,6 @@ struct PopoverView: View {
         copiedDiag = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             copiedDiag = false
-        }
-    }
-
-    private func openGeminiMCPConfig() {
-        let url = DaemonBootstrapper.geminiMCPConfigFile
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.open(url)
-        } else {
-            let parent = url.deletingLastPathComponent()
-            if FileManager.default.fileExists(atPath: parent.path) {
-                NSWorkspace.shared.open(parent)
-            } else {
-                NSWorkspace.shared.open(DaemonBootstrapper.homeDir)
-            }
         }
     }
 

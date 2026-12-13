@@ -75,17 +75,18 @@ struct L10n {
     var noLogsYet: String { lang == .zh ? "（暂无输出）" : "(No output yet)" }
     var settingsMenuHelp: String { lang == .zh ? "更多操作与设置" : "Settings & Actions" }
     var openAuditLog: String { lang == .zh ? "打开审计日志 (audit.jsonl)" : "Open Audit Log (audit.jsonl)" }
-    var copyMCPConfig: String { lang == .zh ? "复制 Gemini MCP 配置" : "Copy Gemini MCP Config" }
+    var copyMCPCommandMenu: String { lang == .zh ? "复制 Gemini 本地 MCP 命令" : "Copy Gemini Local MCP Command" }
+    var copyStdioConfigMenu: String { lang == .zh ? "复制 stdio JSON 配置" : "Copy stdio JSON Config" }
     var restartGateway: String { lang == .zh ? "重启网关守护进程" : "Restart Gateway Daemon" }
     var copyDiagnostics: String { lang == .zh ? "复制脱敏诊断报告" : "Copy Diagnostics Report" }
     var mcpNotConfiguredTitle: String { lang == .zh ? "尚未接入 Gemini for Mac" : "Not Connected to Gemini for Mac" }
     var mcpNotConfiguredDesc: String {
         lang == .zh
-            ? "将 GDG 写入 ~/.gemini/config/mcp_config.json 并重启 Gemini 即可生效。"
-            : "Add GDG to ~/.gemini/config/mcp_config.json and restart Gemini."
+            ? "在 Gemini「自定义 > 关联应用 > 添加自定义应用 > 本地 MCP」中粘贴启动命令完成关联。"
+            : "In Gemini > Customize > Connected Apps > Add custom app > Local MCP, paste the startup command."
     }
-    var copyJSON: String { lang == .zh ? "复制 JSON" : "Copy JSON" }
-    var openConfig: String { lang == .zh ? "打开配置" : "Open File" }
+    var copyCommand: String { lang == .zh ? "复制启动命令" : "Copy Command" }
+    var copyJSON: String { lang == .zh ? "复制 stdio JSON" : "Copy stdio JSON" }
     var clientNeverConnectedConfigured: String {
         lang == .zh ? "尚无客户端连接（已配置但未收到请求）" : "No client traffic yet (configured, idle)"
     }

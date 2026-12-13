@@ -389,10 +389,10 @@ Gemini-Dev-Gateway/
 
 ### 8.1 标准 macOS 分发与 `launchd` 常驻托管
 - **标准安装路径**：`/Applications/Gemini Dev Gateway.app`（自包含包，内置 `Contents/MacOS/GDGMenuBar`、`Contents/MacOS/gdg`、`Contents/Resources/AppIcon.icns` 与 `policy.example.yaml`），可通过 `dist/Gemini-Dev-Gateway.dmg` 拖拽安装或执行 `scripts/install-menubar.sh` 原子覆盖升级。
-- **零终端首次引导与自动升级收敛**：首次双击启动时，`DaemonBootstrapper` 自动初始化 `~/.config/gdg/policy.yaml`（权限 `0600`）并注册 `~/Library/LaunchAgents/com.local.gdg.plist`（指向包内 `Contents/MacOS/gdg`，`RunAtLoad=true`、`KeepAlive=true`）；后续无论通过 DMG 拖拽还是脚本升级，菜单栏端通过比对 `/v1/status` 返回的 `exe_path` 与 `binary_sha256`（`CryptoKit.SHA256`）自动触发 `launchd` 平滑热切换，杜绝旧 inode 残留。
+- **零终端首次引导与自动升级收敛**：首次双击启动时，`DaemonBootstrapper` 自动初始化 `~/.config/gdg/policy.yaml`（权限 `0600`）、注册 `~/Library/LaunchAgents/com.local.gdg.plist`（指向包内 `Contents/MacOS/gdg`，`RunAtLoad=true`、`KeepAlive=true`），并将内置 `gdg` 实体二进制同步至 `~/.local/bin/gdg`（SHA-256 校验原子替换，直接落入 Gemini for Mac 默认沙盒可执行白名单）；后续无论通过 DMG 拖拽还是 `scripts/install-menubar.sh` 升级，菜单栏端均会自动完成守护进程热切换与 `~/.local/bin/gdg` 同步。
 - **无 UI 纯 CLI 模式**：如需仅运行守护进程，可使用 `scripts/install-launchd.sh`（安装至 `~/.local/bin/gdg`）或任意目录执行 `gdg --init-config`（基于 `//go:embed` 内嵌模板）。
 - **审计与溢出日志**：`~/.local/state/gdg/audit.jsonl` 与 `~/.local/state/gdg/logs/`（目录 `0700`、文件 `0600`）。
-- **客户端注册方式**：Gemini for Mac 不通过 UI 表单登记本地 MCP，而是读取 `~/.gemini/config/mcp_config.json`，条目形如 `"gdg": {"serverUrl": "http://127.0.0.1:8770/mcp"}`；该文件仅接受回环（loopback）HTTP 地址，且在应用启动时懒加载——**新增或改动条目后必须重启 Gemini 才会生效**，重启后在 MCP 设置里重新拨一次开关以拉取最新的工具清单。
+- **客户端注册方式**：Gemini for Mac（`1.153.4+` Direct Local MCP Tools 模式）通过客户端 UI（`自定义 > 关联应用 > 添加自定义应用 > 本地 MCP`）填入 `/Users/<用户名>/.local/bin/gdg proxy-stdio` 注册，握手后自动将 8 个工具 Schema 持久化至本地 SwiftData（`custom-local-mcp-servers.store`），在新对话的任务模式或 `@` 提及下触发；若同时使用其他读取 `~/.gemini/config/mcp_config.json` 的客户端（如 Antigravity），应在 Gemini UI 中使用区分名称（如 `GDG-Mac`）或使用客户端独立插件配置，避免 `mcp_config.json` 启动加载时覆盖同名 ID 的工具缓存。
 
 ### 8.2 与现有工具栈及 `local-dev-workflow` 融合
 - **Connected Folders 内文件操作**：继续优先使用内置 `client:view_file` / `client:grep_search` / `client:replace_file_content`。

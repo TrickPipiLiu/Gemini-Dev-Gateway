@@ -30,6 +30,7 @@
 3. 从 `/Applications` 启动 **Gemini Dev Gateway**，首次启动会自动完成：
    - 若缺失 `~/.config/gdg/policy.yaml`，从内置模板自动初始化（权限 `0600`）。
    - 注册并启动内置 `gdg` 守护进程作为用户态 `LaunchAgent`（`com.local.gdg`）。
+   - 自动将当前版本的 `gdg` 实体二进制同步至 `~/.local/bin/gdg`（基于 SHA-256 校验收敛，直接落入 Gemini for Mac 默认沙盒白名单）。
 4. 点击菜单栏应用中的 **`+`** 按钮选择受信任的项目目录（或手动编辑 `~/.config/gdg/policy.yaml` 中的 `workspaces:`；默认空工作区处于 Fail-Closed 安全拒绝状态）。
 
 > **Gatekeeper 提示（未公证 / ad-hoc 签名版本）**：若 macOS 拦截下载的未公证 DMG/应用，可在打开前清除隔离属性：
@@ -64,19 +65,21 @@ gdg --init-config
 
 ## 接入 MCP 客户端
 
-### 方式一：Gemini for Mac（Streamable HTTP）
+### 方式一：Gemini for Mac（推荐：原生本地 MCP 直连模式）
 
-将 `gdg` 写入 `~/.gemini/config/mcp_config.json` 并重启 Gemini for Mac：
+新版 Gemini for Mac（`1.153.4+` Direct Local MCP Tools 架构）要求在界面内完成一次本地 MCP 注册，以便将 8 个工具 Schema 持久化缓存至客户端本地数据库：
 
-```json
-{
-  "mcpServers": {
-    "gdg": {
-      "serverUrl": "http://127.0.0.1:8770/mcp"
-    }
-  }
-}
-```
+1. 点击菜单栏 **Gemini Dev Gateway** 引导条上的 **复制启动命令**（或设置齿轮菜单 → **复制 Gemini 本地 MCP 命令**），获取当前用户的绝对路径命令：
+   ```text
+   /Users/<你的用户名>/.local/bin/gdg proxy-stdio
+   ```
+2. 打开 **Gemini for Mac** → 左侧 **自定义 > 关联应用**（或 `⌘,` **设置 > 关联的应用**）→ 点击 **添加自定义应用** → 切换到 **本地 MCP** 标签页：
+   - **名称**：`GDG`（若同时在全局 `~/.gemini/config/mcp_config.json` 中保留了 `gdg` 条目供其他客户端使用，请在此命名为 `GDG-Mac` 以免内部 ID 冲突被空缓存覆盖）
+   - **说明**：`Gemini Dev Gateway 本地研发策略网关`
+   - **命令**：粘贴上述 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio`
+   - **沙盒设置**：保持默认即可（`~/.local` 与回环网络均在默认白名单内，无需开启完整磁盘权限）
+3. 点击 **继续** → 确认列出 **8 个可用函数** 后点击 **关联**。
+4. **新建一个对话**，开启 **任务模式** 或在输入框输入 **`@GDG`**（或 `@GDG-Mac`）即可调用。
 
 ### 方式二：标准 stdio MCP 客户端（Antigravity / Claude Desktop / Cursor / Gemini CLI）
 
@@ -86,12 +89,14 @@ gdg --init-config
 {
   "mcpServers": {
     "gdg": {
-      "command": "/Applications/Gemini Dev Gateway.app/Contents/MacOS/gdg",
+      "command": "/Users/<你的用户名>/.local/bin/gdg",
       "args": ["proxy-stdio"]
     }
   }
 }
 ```
+
+> **多客户端共存提示**：Gemini for Mac 也会读取 `~/.gemini/config/mcp_config.json` 并在启动时覆盖同名内部 ID 的工具缓存。若本机同时使用 Gemini for Mac 与 Antigravity，建议在 Gemini for Mac 界面注册时命名为 `GDG-Mac`，或将 Antigravity 的 `mcp_config.json` 封装至独立插件目录 `~/.gemini/config/plugins/gdg/mcp_config.json`。
 
 若启用了 Bearer Token 鉴权，可附加参数 `["proxy-stdio", "--auth-token-env", "GDG_AUTH_TOKEN"]`。
 

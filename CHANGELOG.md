@@ -4,6 +4,13 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增与优化
+- **自动同步 `~/.local/bin/gdg` 实体二进制**：`DaemonBootstrapper` 启动/升级及 `scripts/install-menubar.sh` 安装时通过 SHA-256 比对自动将内置 `gdg` 原子复制至 `~/.local/bin/gdg`（非软链接，直接命中 Gemini for Mac 默认 Seatbelt 沙盒白名单并杜绝旧版本残留）。
+- **适配 Gemini for Mac 原生 Direct Local MCP 接入**：菜单栏配置检测新增识别 `com.google.GeminiMacOS` 本地 MCP 注册开关及实时请求活跃态（消除原生 UI 注册后误弹“尚未接入”引导条）；引导条与设置菜单升级为一键复制本地 MCP 启动命令（`~/.local/bin/gdg proxy-stdio`）及 stdio JSON 配置。
+- **同步中英文接入文档**：更新 `README.md`、`README.en.md`、`DESIGN.md` 与 `docs/DESIGN.en.md`，对齐 Gemini for Mac `1.153.4+` 原生本地 MCP UI 注册流程与多客户端共存规范。
+
 ## [0.5.0] - 2026-12-12
 
 ### 新增

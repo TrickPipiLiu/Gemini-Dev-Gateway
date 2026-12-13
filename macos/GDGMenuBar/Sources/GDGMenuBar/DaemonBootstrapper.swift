@@ -29,26 +29,88 @@ enum DaemonBootstrapper {
         launchAgentsDir.appendingPathComponent("\(label).plist")
     }
 
+    static var localBinDir: URL {
+        homeDir.appendingPathComponent(".local/bin", isDirectory: true)
+    }
+
+    static var localBinFile: URL {
+        localBinDir.appendingPathComponent("gdg")
+    }
+
     static var geminiMCPConfigFile: URL {
         homeDir.appendingPathComponent(".gemini/config/mcp_config.json")
     }
 
-    static let geminiMCPConfigSnippet = """
-    {
-      "mcpServers": {
-        "gdg": {
-          "serverUrl": "http://127.0.0.1:8770/mcp"
-        }
-      }
+    static var geminiMacPreferencesFile: URL {
+        homeDir.appendingPathComponent("Library/Preferences/com.google.GeminiMacOS.plist")
     }
-    """
 
-    /// Read-only check whether ~/.gemini/config/mcp_config.json references the local GDG endpoint.
-    static func isGeminiMCPConfigured() -> Bool {
-        guard let raw = try? String(contentsOf: geminiMCPConfigFile, encoding: .utf8) else {
-            return false
+    /// Command string ready to paste into Gemini for Mac -> Customize -> Connected Apps -> Local MCP.
+    /// Uses the real binary synced into `~/.local/bin/gdg` (inside Gemini's default sandbox allowlist and without spaces).
+    static var geminiLocalMCPCommand: String {
+        "\(localBinFile.path) proxy-stdio"
+    }
+
+    static var stdioMCPConfigSnippet: String {
+        """
+        {
+          "mcpServers": {
+            "gdg": {
+              "command": "\(localBinFile.path)",
+              "args": ["proxy-stdio"]
+            }
+          }
         }
-        return raw.contains("127.0.0.1:8770/mcp") || raw.contains("localhost:8770/mcp")
+        """
+    }
+
+    /// Read-only check whether Gemini for Mac (native Local MCP UI registration) or `~/.gemini/config/mcp_config.json` has GDG configured.
+    static func isGeminiMCPConfigured() -> Bool {
+        if hasGeminiMacNativeLocalMCPRegistration() {
+            return true
+        }
+        if let raw = try? String(contentsOf: geminiMCPConfigFile, encoding: .utf8) {
+            if raw.contains("127.0.0.1:8770/mcp") || raw.contains("localhost:8770/mcp") {
+                return true
+            }
+            if raw.contains("proxy-stdio") && raw.lowercased().contains("gdg") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasGeminiMacNativeLocalMCPRegistration() -> Bool {
+        let matchesGDGKey: (String) -> Bool = { key in
+            let lower = key.lowercased()
+            return lower.contains("mcptool_") && lower.contains("gdg") && lower.hasSuffix("_enabled")
+        }
+
+        if let defaults = UserDefaults(suiteName: "com.google.GeminiMacOS") {
+            let dict = defaults.dictionaryRepresentation()
+            for (key, value) in dict where matchesGDGKey(key) {
+                if let enabled = value as? Bool, enabled {
+                    return true
+                }
+                if let num = value as? NSNumber, num.boolValue {
+                    return true
+                }
+            }
+        }
+
+        if let data = try? Data(contentsOf: geminiMacPreferencesFile),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
+            for (key, value) in plist where matchesGDGKey(key) {
+                if let enabled = value as? Bool, enabled {
+                    return true
+                }
+                if let num = value as? NSNumber, num.boolValue {
+                    return true
+                }
+            }
+        }
+
+        return false
     }
 
     /// Resolves the bundled `gdg` daemon binary inside `Gemini Dev Gateway.app/Contents/MacOS/gdg`,
@@ -81,12 +143,8 @@ enum DaemonBootstrapper {
     /// Computes the hex-encoded SHA-256 digest of a file on disk (cached per app process for bundled binary).
     private static var cachedBundledSHA256: String?
 
-    static func bundledBinarySHA256() -> String? {
-        if let cached = cachedBundledSHA256 {
-            return cached
-        }
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/gdg")
-        guard let handle = try? FileHandle(forReadingFrom: bundled) else {
+    static func fileSHA256(at url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
             return nil
         }
         defer { try? handle.close() }
@@ -96,9 +154,51 @@ enum DaemonBootstrapper {
             guard let data = chunk, !data.isEmpty else { break }
             hasher.update(data: data)
         }
-        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func bundledBinarySHA256() -> String? {
+        if let cached = cachedBundledSHA256 {
+            return cached
+        }
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/gdg")
+        guard let hex = fileSHA256(at: bundled) else {
+            return nil
+        }
         cachedBundledSHA256 = hex
         return hex
+    }
+
+    /// Ensures `~/.local/bin/gdg` is a regular file copy matching the bundled `Contents/MacOS/gdg` SHA-256.
+    /// A real file copy (rather than symlink) keeps the canonical vnode inside `~/.local`, which is allowlisted
+    /// by default in Gemini for Mac's Seatbelt sandbox (`StdioMCPClient`).
+    static func syncLocalBinIfNeeded() {
+        let fm = FileManager.default
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/gdg")
+        guard fm.isExecutableFile(atPath: bundled.path),
+              let expectedSHA = bundledBinarySHA256() else {
+            return
+        }
+
+        let attrs = try? fm.attributesOfItem(atPath: localBinFile.path)
+        let isRegularFile = (attrs?[.type] as? FileAttributeType) == .typeRegular
+        if isRegularFile,
+           fm.isExecutableFile(atPath: localBinFile.path),
+           let currentSHA = fileSHA256(at: localBinFile),
+           currentSHA.lowercased() == expectedSHA.lowercased() {
+            return
+        }
+
+        do {
+            try fm.createDirectory(at: localBinDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            let stageURL = localBinDir.appendingPathComponent(".gdg.tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)")
+            defer { try? fm.removeItem(at: stageURL) }
+            try fm.copyItem(at: bundled, to: stageURL)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stageURL.path)
+            _ = Darwin.rename(stageURL.path, localBinFile.path)
+        } catch {
+            // Best-effort sync; daemon itself continues running from the .app bundle.
+        }
     }
 
     /// Returns true when running from a self-contained `.app` bundle whose `Contents/MacOS/gdg`
@@ -152,6 +252,8 @@ enum DaemonBootstrapper {
                 userInfo: [NSLocalizedDescriptionKey: "Bundled gdg daemon binary not found."]
             )
         }
+
+        syncLocalBinIfNeeded()
 
         let plistContent = renderLaunchAgentPlist(binaryPath: binaryURL.path)
         try plistContent.write(to: plistFile, atomically: true, encoding: .utf8)

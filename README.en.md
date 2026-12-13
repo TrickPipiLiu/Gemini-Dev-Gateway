@@ -30,6 +30,7 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 3. Launch **Gemini Dev Gateway** from `/Applications`. On first launch it automatically:
    - Initializes `~/.config/gdg/policy.yaml` from the bundled template if missing.
    - Registers and starts the embedded `gdg` daemon as a user `LaunchAgent` (`com.local.gdg`).
+   - Syncs a real binary copy of `gdg` to `~/.local/bin/gdg` (SHA-256 converged, directly allowlisted by Gemini for Mac's default Seatbelt sandbox).
 4. Add your trusted project directories via the menu bar `+` folder picker (or edit `workspaces:` in `~/.config/gdg/policy.yaml`; fail-closed by default).
 
 > **Gatekeeper note (unsigned / ad-hoc builds)**: If macOS blocks a downloaded unsigned DMG/app with a Gatekeeper warning, clear the quarantine attribute before opening:
@@ -63,19 +64,21 @@ gdg --init-config
 
 ## Connecting MCP Clients
 
-### Option 1: Gemini for Mac (Streamable HTTP)
+### Option 1: Gemini for Mac (Recommended: Native Local MCP Direct Tools)
 
-Add `gdg` to `~/.gemini/config/mcp_config.json` and restart Gemini for Mac:
+Modern Gemini for Mac (`1.153.4+` with Direct Local MCP Tools enabled) requires a one-time UI registration so all 8 tool schemas are persisted in Gemini's local SwiftData store:
 
-```json
-{
-  "mcpServers": {
-    "gdg": {
-      "serverUrl": "http://127.0.0.1:8770/mcp"
-    }
-  }
-}
-```
+1. Click **Copy Command** on the **Gemini Dev Gateway** menu bar banner (or Gear menu → **Copy Gemini Local MCP Command**) to copy the resolved command for your user:
+   ```text
+   /Users/<your-username>/.local/bin/gdg proxy-stdio
+   ```
+2. Open **Gemini for Mac** → **Customize > Connected Apps** (or `⌘,` **Settings > Connected Apps**) → **Add custom app** → **Local MCP** tab:
+   - **Name**: `GDG` (if you also keep a `"gdg"` entry in global `~/.gemini/config/mcp_config.json` for other tools, name this `GDG-Mac` so their internal IDs do not collide)
+   - **Description**: `Gemini Dev Gateway local dev policy gateway`
+   - **Command**: Paste `/Users/<your-username>/.local/bin/gdg proxy-stdio`
+   - **Sandbox**: Default works out of the box (`~/.local` and loopback networking are allowlisted by default; full file access is not required)
+3. Click **Next** → verify **8 available functions** are listed → click **Connect**.
+4. Start a **new conversation** in **Task Mode** or mention **`@GDG`** (or `@GDG-Mac`) in your prompt.
 
 ### Option 2: Standard stdio MCP Clients (Antigravity / Claude Desktop / Cursor / Gemini CLI)
 
@@ -85,12 +88,14 @@ Use the `gdg proxy-stdio` subcommand to bridge any stdio MCP client to the singl
 {
   "mcpServers": {
     "gdg": {
-      "command": "/Applications/Gemini Dev Gateway.app/Contents/MacOS/gdg",
+      "command": "/Users/<your-username>/.local/bin/gdg",
       "args": ["proxy-stdio"]
     }
   }
 }
 ```
+
+> **Coexistence note**: Gemini for Mac also reads `~/.gemini/config/mcp_config.json` at startup and overwrites same-named IDs with an uncached tool list. When running both Gemini for Mac and Antigravity on the same Mac, either register as `GDG-Mac` in Gemini for Mac UI or scope Antigravity's config under a dedicated plugin (`~/.gemini/config/plugins/gdg/mcp_config.json`).
 
 When Bearer token authentication is enabled, pass `["proxy-stdio", "--auth-token-env", "GDG_AUTH_TOKEN"]`.
 

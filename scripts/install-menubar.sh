@@ -43,6 +43,10 @@ mv "${STAGE_APP}" "${TARGET_APP}"
 rm -rf "${BACKUP_APP}"
 touch "${TARGET_APP}"
 
+echo "==> Syncing CLI binary to ${HOME}/.local/bin/gdg..."
+mkdir -p "${HOME}/.local/bin"
+install -m 755 "${TARGET_APP}/Contents/MacOS/gdg" "${HOME}/.local/bin/gdg"
+
 echo "==> Launching ${TARGET_APP} (auto-bootstraps bundled gdg daemon)..."
 open "${TARGET_APP}"
 echo "==> Done! Gemini Dev Gateway is installed in /Applications and running in your menu bar."
