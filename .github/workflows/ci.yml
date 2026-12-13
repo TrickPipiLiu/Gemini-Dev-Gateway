@@ -1,24 +1,44 @@
-name: CI
+name: CI — Build & Test
 
 on:
   push:
     branches: ["main"]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   verify:
-    name: Go Tests & Swift Build (macOS)
-    runs-on: macos-latest
+    name: Go Tests & Swift Build/Test (macOS)
+    runs-on: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Verify shell script syntax
+        run: |
+          bash -n install.sh
+          bash -n scripts/build-app.sh
+          bash -n scripts/build-dmg.sh
+          bash -n scripts/release.sh
+          echo "✓ 所有 Shell 脚本语法校验通过"
 
       - name: Go Vet
         run: go vet ./...
@@ -29,3 +49,7 @@ jobs:
       - name: Build SwiftUI Menu Bar Companion (Release)
         working-directory: macos/GDGMenuBar
         run: swift build -c release
+
+      - name: Swift Unit Tests
+        working-directory: macos/GDGMenuBar
+        run: swift test

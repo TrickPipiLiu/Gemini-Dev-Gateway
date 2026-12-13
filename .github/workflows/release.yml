@@ -1,0 +1,150 @@
+name: Release — Package & Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Package & Publish GitHub Release
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify tag, version, release notes & docs consistency
+        run: |
+          set -euo pipefail
+          BASE_VERSION="$(sed -nE 's/^BASE_VERSION="([^"]+)"$/\1/p' scripts/build-app.sh | head -n 1)"
+          BASE_BUILD="$(sed -nE 's/^BASE_BUILD="([^"]+)"$/\1/p' scripts/build-app.sh | head -n 1)"
+          EXPECTED_TAG="v${BASE_VERSION}"
+          MINOR="${BASE_VERSION%.*}"
+          echo "Tag: ${GITHUB_REF_NAME}, BASE_VERSION: ${BASE_VERSION}, BASE_BUILD: ${BASE_BUILD}"
+
+          if [[ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]]; then
+            echo "❌ Tag (${GITHUB_REF_NAME}) 与 build-app.sh BASE_VERSION (${BASE_VERSION}) 不一致！" >&2
+            exit 1
+          fi
+
+          grep -qF "${EXPECTED_TAG}" docs/RELEASE_NOTES.md \
+            || { echo "❌ docs/RELEASE_NOTES.md 未包含 ${EXPECTED_TAG}！" >&2; exit 1; }
+          grep -qF "## [${BASE_VERSION}]" CHANGELOG.md \
+            || { echo "❌ CHANGELOG.md 未包含 ## [${BASE_VERSION}] 段落！" >&2; exit 1; }
+          grep -qF "GDG_VERSION=${BASE_VERSION}" README.md README.en.md \
+            || { echo "❌ README 未包含 GDG_VERSION=${BASE_VERSION}！" >&2; exit 1; }
+          grep -qF "\`${MINOR}.x\`" SECURITY.md docs/SECURITY.en.md \
+            || { echo "❌ SECURITY 支持版本表未包含 \`${MINOR}.x\`！" >&2; exit 1; }
+
+          python3 - "${BASE_VERSION}" "${BASE_BUILD}" <<'PY'
+          import re, sys
+          ver, build = sys.argv[1], sys.argv[2]
+          path = "macos/GDGMenuBar/Sources/GDGMenuBarCore/Updater/AppUpdateChecker.swift"
+          content = open(path, "r", encoding="utf-8").read()
+          m1 = re.search(r'CFBundleShortVersionString[^\n]*\n\s*\.nilIfEmpty \?\? "([^"]+)"', content)
+          m2 = re.search(r'CFBundleVersion[^\n]*\n\s*\.nilIfEmpty \?\? "([^"]+)"', content)
+          if not m1 or m1.group(1) != ver:
+              sys.stderr.write(f"❌ {path} 回退版本号与 BASE_VERSION ({ver}) 不一致\n")
+              sys.exit(1)
+          if not m2 or m2.group(1) != build:
+              sys.stderr.write(f"❌ {path} 回退构建号与 BASE_BUILD ({build}) 不一致\n")
+              sys.exit(1)
+          PY
+
+          echo "✓ 标签、版本、构建号、发布说明与文档支持表一致性核验通过"
+
+      - name: Run Go vet & race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Run Swift unit tests
+        working-directory: macos/GDGMenuBar
+        run: swift test
+
+      - name: Build flat self-update ZIP & verify signature and layout
+        run: |
+          set -euo pipefail
+          chmod +x install.sh scripts/build-app.sh scripts/build-dmg.sh scripts/release.sh
+          ./scripts/build-app.sh --zip --release-version
+
+          BASE_VERSION="$(sed -nE 's/^BASE_VERSION="([^"]+)"$/\1/p' scripts/build-app.sh | head -n 1)"
+          APP="dist/Gemini Dev Gateway.app"
+          ZIP="dist/Gemini-Dev-Gateway-v${BASE_VERSION}.zip"
+          SHA="dist/Gemini-Dev-Gateway-v${BASE_VERSION}.zip.sha256"
+
+          test -d "$APP" && test -f "$ZIP" && test -f "$SHA"
+          codesign --verify --deep --strict "$APP"
+
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+          if [[ "${PLIST_VER}" != "${BASE_VERSION}" ]]; then
+            echo "❌ 构建产物版本 (${PLIST_VER}) 与 BASE_VERSION (${BASE_VERSION}) 不一致！" >&2
+            exit 1
+          fi
+
+          CHECK_DIR="$(mktemp -d)"
+          ditto -x -k "$ZIP" "$CHECK_DIR"
+          test -d "$CHECK_DIR/Gemini Dev Gateway.app" || {
+            rm -rf "$CHECK_DIR"
+            echo "❌ 自更新包 ${ZIP} 顶层未直接包含 Gemini Dev Gateway.app！" >&2
+            exit 1
+          }
+          rm -rf "$CHECK_DIR"
+
+          (cd dist && shasum -a 256 -c "$(basename "$SHA")")
+          echo "✓ 扁平自更新包与 SHA-256 校验通过：${ZIP}"
+
+      - name: Build DMG & verify layout and checksum
+        run: |
+          set -euo pipefail
+          ./scripts/build-dmg.sh --skip-build
+
+          DMG="dist/Gemini-Dev-Gateway.dmg"
+          DMG_SHA="dist/Gemini-Dev-Gateway.dmg.sha256"
+          test -f "$DMG" && test -f "$DMG_SHA"
+          (cd dist && shasum -a 256 -c Gemini-Dev-Gateway.dmg.sha256)
+
+          ATTACH_INFO="$(hdiutil attach -readonly -noverify -noautoopen "$DMG")"
+          MNT_PATH="$(echo "$ATTACH_INFO" | awk -F '\t' '/\/Volumes\// {print $NF; exit}')"
+          if [[ -z "${MNT_PATH}" ]]; then
+            echo "❌ 无法挂载 ${DMG} 进行核验。" >&2
+            exit 1
+          fi
+
+          test -d "${MNT_PATH}/Gemini Dev Gateway.app" || {
+            hdiutil detach "$MNT_PATH" -force || true
+            echo "❌ DMG 缺失 Gemini Dev Gateway.app！" >&2
+            exit 1
+          }
+          test -L "${MNT_PATH}/Applications" || {
+            hdiutil detach "$MNT_PATH" -force || true
+            echo "❌ DMG 缺失 Applications 软链！" >&2
+            exit 1
+          }
+          hdiutil detach "$MNT_PATH" -quiet -force || true
+          echo "✓ DMG 结构与 SHA-256 校验全部通过"
+
+      - name: Upload GitHub Release assets with Release Notes
+        uses: softprops/action-gh-release@v3
+        with:
+          name: "Gemini Dev Gateway ${{ github.ref_name }}"
+          body_path: docs/RELEASE_NOTES.md
+          generate_release_notes: true
+          files: |
+            dist/Gemini-Dev-Gateway-v*.zip
+            dist/Gemini-Dev-Gateway-v*.zip.sha256
+            dist/Gemini-Dev-Gateway.dmg
+            dist/Gemini-Dev-Gateway.dmg.sha256

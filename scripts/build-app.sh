@@ -7,6 +7,7 @@ DIST_DIR="${REPO_ROOT}/dist"
 APP_NAME="Gemini Dev Gateway.app"
 APP_DIR="${DIST_DIR}/${APP_NAME}"
 BASE_VERSION="0.6.0"
+BASE_BUILD="1"
 GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "dev")"
 BUILD_TS="$(date +%Y%m%d.%H%M%S)"
 VERSION="${GDG_VERSION:-${BASE_VERSION}-${GIT_SHA}}"
@@ -21,6 +22,7 @@ for arg in "$@"; do
       ;;
     --release-version)
       VERSION="${GDG_VERSION:-${BASE_VERSION}}"
+      BUILD_NUM="${GDG_BUILD:-${BASE_BUILD}}"
       ;;
     -h|--help)
       echo "Usage: $0 [--zip] [--release-version]"

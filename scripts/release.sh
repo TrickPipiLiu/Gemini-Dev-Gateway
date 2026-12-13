@@ -3,15 +3,17 @@ set -euo pipefail
 
 # Gemini Dev Gateway 标准化发版辅助脚本
 # 用法：
-#   ./scripts/release.sh --bump <X.Y.Z> [--build <N>]   同步更新版本号与构建号
+#   ./scripts/release.sh --bump <X.Y.Z> [--build <N>]   同步版本号/构建号与文档单一来源
 #   ./scripts/release.sh --check                        执行发版前全量门禁预检（不修改文件、不打标）
-#   ./scripts/release.sh --tag                          预检通过后创建附注标签 vX.Y.Z
+#   ./scripts/release.sh --tag                          预检通过后以 RELEASE_NOTES 创建附注标签 vX.Y.Z
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 BUILD_APP_SH="scripts/build-app.sh"
 CHECKER_SWIFT="macos/GDGMenuBar/Sources/GDGMenuBarCore/Updater/AppUpdateChecker.swift"
+RELEASE_NOTES="docs/RELEASE_NOTES.md"
+CHANGELOG="CHANGELOG.md"
 
 usage() {
   cat <<'EOF'
@@ -19,19 +21,40 @@ Gemini Dev Gateway 标准化发版工具
 
 用法:
   ./scripts/release.sh --bump <X.Y.Z> [--build <N>]
-      同步更新 scripts/build-app.sh 的 BASE_VERSION 与 AppUpdateChecker.swift 的回退版本号/构建号。
-      未指定 --build 时自动将当前构建号加 1。
+      同步更新 scripts/build-app.sh 的 BASE_VERSION / BASE_BUILD 与
+      AppUpdateChecker.swift 的回退版本号/构建号。
+      未指定 --build 时自动将当前 BASE_BUILD 加 1。
 
   ./scripts/release.sh --check
-      执行发版前门禁检查（分支、版本号一致性、go vet/test、swift test、shell 语法检查），不产生任何修改。
+      执行发版前门禁检查（分支、版本/构建号一致性、发布说明与文档同步、
+      shell 语法、go vet/test、swift test），不产生任何修改。
 
   ./scripts/release.sh --tag
-      执行全部门禁检查（含工作区干净校验），通过后创建附注标签 vX.Y.Z。
+      执行全部门禁检查（含工作区干净校验），通过后以 docs/RELEASE_NOTES.md
+      创建附注标签 vX.Y.Z，并输出标准的分步推送命令。
 EOF
+}
+
+fail() {
+  echo "❌ $*" >&2
+  exit 1
 }
 
 read_build_app_version() {
   sed -nE 's/^BASE_VERSION="([^"]+)"$/\1/p' "$BUILD_APP_SH" | head -n 1
+}
+
+read_build_app_build() {
+  sed -nE 's/^BASE_BUILD="([^"]+)"$/\1/p' "$BUILD_APP_SH" | head -n 1
+}
+
+read_checker_version() {
+  python3 - "$CHECKER_SWIFT" <<'PY'
+import re, sys
+content = open(sys.argv[1], 'r', encoding='utf-8').read()
+m = re.search(r'CFBundleShortVersionString[^\n]*\n\s*\.nilIfEmpty \?\? "([^"]+)"', content)
+print(m.group(1) if m else "")
+PY
 }
 
 read_checker_build() {
@@ -39,7 +62,7 @@ read_checker_build() {
 import re, sys
 content = open(sys.argv[1], 'r', encoding='utf-8').read()
 m = re.search(r'CFBundleVersion[^\n]*\n\s*\.nilIfEmpty \?\? "([^"]+)"', content)
-print(m.group(1) if m else "1")
+print(m.group(1) if m else "")
 PY
 }
 
@@ -48,13 +71,12 @@ bump_version() {
   local new_build="${2:-}"
 
   if [[ ! "$new_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "❌ 版本号格式错误：$new_ver（应为语义化版本号，例如 0.6.0）" >&2
-    exit 1
+    fail "版本号格式错误：$new_ver（应为语义化版本号，例如 0.6.1）"
   fi
 
   local cur_ver cur_build
   cur_ver="$(read_build_app_version)"
-  cur_build="$(read_checker_build)"
+  cur_build="$(read_build_app_build)"
 
   if [[ -z "$new_build" ]]; then
     if [[ "$cur_build" =~ ^[0-9]+$ ]]; then
@@ -63,8 +85,7 @@ bump_version() {
       new_build="1"
     fi
   elif [[ ! "$new_build" =~ ^[0-9]+$ ]]; then
-    echo "❌ 构建号必须为正整数：$new_build" >&2
-    exit 1
+    fail "构建号必须为正整数：$new_build"
   fi
 
   python3 - "$BUILD_APP_SH" "$CHECKER_SWIFT" "$new_ver" "$new_build" <<'PY'
@@ -79,8 +100,15 @@ sh_updated, n0 = re.subn(
     count=1,
     flags=re.MULTILINE
 )
-if n0 != 1:
-    sys.stderr.write(f"❌ 未能在 {build_sh} 精确匹配 BASE_VERSION\n")
+sh_updated, nb = re.subn(
+    r'^BASE_BUILD="[^"]+"$',
+    f'BASE_BUILD="{new_build}"',
+    sh_updated,
+    count=1,
+    flags=re.MULTILINE
+)
+if n0 != 1 or nb != 1:
+    sys.stderr.write(f"❌ 未能在 {build_sh} 精确匹配 BASE_VERSION / BASE_BUILD（n0={n0}, nb={nb}）\n")
     sys.exit(1)
 open(build_sh, 'w', encoding='utf-8').write(sh_updated)
 
@@ -106,6 +134,37 @@ PY
   echo "✓ 版本号已同步：${cur_ver} (${cur_build}) → ${new_ver} (${new_build})"
   echo "  已更新：${BUILD_APP_SH}"
   echo "  已更新：${CHECKER_SWIFT}"
+  echo ""
+  echo "下一步："
+  echo "  1. 更新 ${RELEASE_NOTES}（必须包含 v${new_ver} 发布说明）"
+  echo "  2. 更新 ${CHANGELOG}（新增 ## [${new_ver}] - YYYY-MM-DD）"
+  echo "  3. 更新 README.md / README.en.md 的 GDG_VERSION=${new_ver}"
+  echo "  4. 更新 SECURITY.md / docs/SECURITY.en.md 的支持版本表（${new_ver%.*}.x）"
+  echo "  5. 提交后运行 ./scripts/release.sh --check"
+}
+
+check_docs() {
+  local ver="$1"
+  local tag="v${ver}"
+  local minor="${ver%.*}"
+  local f
+
+  [[ -f "$RELEASE_NOTES" ]] || fail "缺少 ${RELEASE_NOTES}！"
+  grep -qF "$tag" "$RELEASE_NOTES" || fail "${RELEASE_NOTES} 未包含版本号 ${tag}！"
+  echo "✓ ${RELEASE_NOTES} 已包含 ${tag} 发布说明"
+
+  grep -qF "## [${ver}]" "$CHANGELOG" || fail "${CHANGELOG} 未包含 '## [${ver}]' 段落！"
+  echo "✓ ${CHANGELOG} 已包含 v${ver} 变更记录"
+
+  for f in README.md README.en.md; do
+    grep -qF "GDG_VERSION=${ver}" "$f" || fail "${f} 未包含 GDG_VERSION=${ver} 版本示例！"
+  done
+  echo "✓ README.md / README.en.md 版本示例已同步：GDG_VERSION=${ver}"
+
+  for f in SECURITY.md docs/SECURITY.en.md; do
+    grep -qF "\`${minor}.x\`" "$f" || fail "${f} 支持版本表未包含 \`${minor}.x\`！"
+  done
+  echo "✓ SECURITY.md / docs/SECURITY.en.md 支持版本表已同步：${minor}.x"
 }
 
 run_preflight() {
@@ -113,15 +172,17 @@ run_preflight() {
   local ver build tag branch
 
   ver="$(read_build_app_version)"
-  build="$(read_checker_build)"
+  build="$(read_build_app_build)"
   tag="v${ver}"
   branch="$(git rev-parse --abbrev-ref HEAD)"
+
+  [[ -n "$ver" ]] || fail "无法从 ${BUILD_APP_SH} 读取 BASE_VERSION。"
+  [[ -n "$build" ]] || fail "无法从 ${BUILD_APP_SH} 读取 BASE_BUILD。"
 
   echo "=== Gemini Dev Gateway 发版前门禁检查 (${tag}, Build ${build}) ==="
 
   if [[ "$branch" != "main" ]]; then
-    echo "❌ 当前分支为 '${branch}'，请在 'main' 分支执行发版。" >&2
-    exit 1
+    fail "当前分支为 '${branch}'，请在 'main' 分支执行发版。"
   fi
   echo "✓ 当前分支：main"
 
@@ -134,20 +195,19 @@ run_preflight() {
     echo "✓ 工作区干净"
   fi
 
-  python3 - "$CHECKER_SWIFT" "$ver" "$build" <<'PY'
-import re, sys
-path, ver, build = sys.argv[1], sys.argv[2], sys.argv[3]
-content = open(path, 'r', encoding='utf-8').read()
-m1 = re.search(r'CFBundleShortVersionString[^\n]*\n\s*\.nilIfEmpty \?\? "([^"]+)"', content)
-m2 = re.search(r'CFBundleVersion[^\n]*\n\s*\.nilIfEmpty \?\? "([^"]+)"', content)
-if not m1 or m1.group(1) != ver:
-    sys.stderr.write(f"❌ {path} 回退版本号 ({m1.group(1) if m1 else 'N/A'}) 与 build-app.sh ({ver}) 不一致！\n")
-    sys.exit(1)
-if not m2 or m2.group(1) != build:
-    sys.stderr.write(f"❌ {path} 回退构建号 ({m2.group(1) if m2 else 'N/A'}) 不一致！\n")
-    sys.exit(1)
-PY
-  echo "✓ build-app.sh 与 AppUpdateChecker.swift 版本号一致：${ver} (${build})"
+  local checker_ver checker_build
+  checker_ver="$(read_checker_version)"
+  checker_build="$(read_checker_build)"
+
+  if [[ "$checker_ver" != "$ver" ]]; then
+    fail "${CHECKER_SWIFT} 回退版本号 (${checker_ver:-N/A}) 与 build-app.sh (${ver}) 不一致！请运行 ./scripts/release.sh --bump ${ver} --build ${build}"
+  fi
+  if [[ "$checker_build" != "$build" ]]; then
+    fail "${CHECKER_SWIFT} 回退构建号 (${checker_build:-N/A}) 与 build-app.sh (${build}) 不一致！请运行 ./scripts/release.sh --bump ${ver} --build ${build}"
+  fi
+  echo "✓ build-app.sh 与 AppUpdateChecker.swift 版本/构建号一致：${ver} (${build})"
+
+  check_docs "$ver"
 
   echo "→ 正在校验 Shell 脚本语法..."
   bash -n install.sh scripts/build-app.sh scripts/build-dmg.sh scripts/release.sh
@@ -171,17 +231,19 @@ create_tag() {
   tag="v${ver}"
 
   if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
-    echo "❌ 标签 ${tag} 已存在，请勿重复打标。如需发新版本请先运行 ./scripts/release.sh --bump <X.Y.Z>" >&2
-    exit 1
+    fail "标签 ${tag} 已存在，请勿重复打标。如需发新版本请先运行 ./scripts/release.sh --bump <X.Y.Z>"
   fi
 
-  git tag -a "$tag" -m "Release ${tag}"
+  git tag -a "$tag" -F "$RELEASE_NOTES"
   echo ""
-  echo "✓ 已创建附注标签：${tag}"
-  echo "  打包命令：GDG_VERSION=${ver} ./scripts/build-dmg.sh --zip --release-version"
-  echo "  推送顺序："
-  echo "    1. git push origin main"
-  echo "    2. git push origin ${tag}"
+  echo "✓ 已创建附注标签：${tag}（说明取自 ${RELEASE_NOTES}）"
+  echo ""
+  echo "请按以下分步顺序推送（避免 main CI 与 Release CI 同时争抢 macOS Runner）："
+  echo "  1. 先推送主分支：git push origin main"
+  echo "  2. 确认 main CI 通过后，再推送发布标签：git push origin ${tag}"
+  echo ""
+  echo "本地预打包验证（可选）："
+  echo "  ./scripts/build-dmg.sh --zip --release-version"
 }
 
 case "${1:-}" in
