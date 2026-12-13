@@ -1,10 +1,17 @@
 import SwiftUI
 import AppKit
+import GDGMenuBarCore
 
 @main
 struct GDGMenuBarApp: App {
     @StateObject private var store = GatewayStore()
     @AppStorage("gdg.language") private var langRaw: String = AppLanguage.defaultLanguage.rawValue
+
+    init() {
+        Task { @MainActor in
+            AppUpdateChecker.shared.start()
+        }
+    }
 
     private var lang: AppLanguage {
         AppLanguage(rawValue: langRaw) ?? .defaultLanguage

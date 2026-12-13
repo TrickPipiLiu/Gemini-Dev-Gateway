@@ -1,8 +1,10 @@
 import SwiftUI
 import AppKit
+import GDGMenuBarCore
 
 struct WorkspacesTabView: View {
     @ObservedObject var store: GatewayStore
+    @ObservedObject private var updater = AppUpdateChecker.shared
     let l10n: L10n
 
     var body: some View {
@@ -118,7 +120,18 @@ struct WorkspacesTabView: View {
                             .font(.caption)
                     }
                     .toggleStyle(.checkbox)
+
+                    Toggle(isOn: $updater.autoCheckEnabled) {
+                        Text(l10n.autoCheckUpdates)
+                            .font(.caption)
+                    }
+                    .toggleStyle(.checkbox)
                 }
+
+                Divider()
+
+                // Software Updates (Pure Native)
+                softwareUpdateSection
 
                 Divider()
 
@@ -149,6 +162,123 @@ struct WorkspacesTabView: View {
                 }
             }
             .padding(16)
+        }
+    }
+
+    private var softwareUpdateSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(l10n.softwareUpdatesTitle)
+                    .font(.subheadline.weight(.semibold))
+                Text("v\(updater.currentVersion) (\(updater.currentBuild))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text(updater.currentSigningIdentity.displayLabel)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                Spacer()
+                updateActionButton
+            }
+
+            updateStatusRow
+        }
+    }
+
+    @ViewBuilder
+    private var updateActionButton: some View {
+        switch updater.status {
+        case .readyToRestart:
+            Button(l10n.restartToUpdate) {
+                updater.installReadyUpdate(activeBGJobs: store.activeBGJobs, isChinese: l10n.lang == .zh)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .controlSize(.small)
+        case .available(let release):
+            if release.canAutoInstall {
+                Button(l10n.downloadUpdate) {
+                    updater.downloadAndPrepare(release, silent: false)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Button(l10n.openReleases) {
+                    updater.openReleasesPage(for: release)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        case .downloading:
+            Button(l10n.cancelTimer) {
+                updater.cancelDownload()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        default:
+            Button(l10n.checkForUpdates) {
+                Task { await updater.checkForUpdates(userInitiated: true) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(updater.status.isBusy)
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusRow: some View {
+        switch updater.status {
+        case .idle:
+            EmptyView()
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(l10n.checkingUpdates).font(.caption).foregroundStyle(.secondary)
+            }
+        case .upToDate(let ver):
+            Text(l10n.upToDateStatus(ver))
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .available(let release):
+            Text(l10n.updateAvailableBanner(release.version))
+                .font(.caption)
+                .foregroundStyle(.blue)
+        case .downloading(let release, let progress, _):
+            HStack(spacing: 8) {
+                ProgressView(value: progress).frame(width: 140)
+                Text("v\(release.version) · \(Int(progress * 100))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        case .verifying(_, let stage, _):
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(stage == .checksum ? l10n.updateVerifyingChecksum : (stage == .extracting ? l10n.updateExtracting : l10n.updateVerifyingSig))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .readyToRestart(let release):
+            Text(l10n.updateReadyBanner(release.version))
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .installing:
+            Text(l10n.updateInstalling)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .failed(let message, let release):
+            HStack(spacing: 8) {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                Spacer()
+                Button(l10n.openReleases) {
+                    updater.openReleasesPage(for: release)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
         }
     }
 

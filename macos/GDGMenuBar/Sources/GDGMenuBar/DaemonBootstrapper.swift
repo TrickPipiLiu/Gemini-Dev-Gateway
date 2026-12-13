@@ -80,7 +80,7 @@ enum DaemonBootstrapper {
         return false
     }
 
-    private static func hasGeminiMacNativeLocalMCPRegistration() -> Bool {
+    static func hasGeminiMacNativeLocalMCPRegistration() -> Bool {
         let matchesGDGKey: (String) -> Bool = { key in
             let lower = key.lowercased()
             return lower.contains("mcptool_") && lower.contains("gdg") && lower.hasSuffix("_enabled")

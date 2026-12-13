@@ -129,7 +129,69 @@ struct L10n {
 
     // Timed Review Auto-Restore (P2-3)
     var autoRestorePrefix: String { lang == .zh ? "定时恢复自动：" : "Auto-restore:" }
-    var cancelTimer: String { lang == .zh ? "取消定时" : "Cancel" }
+    var cancelTimer: String { lang == .zh ? "取消" : "Cancel" }
+
+    // Multi-Client Detector & Safe Diff Writer (P1-3)
+    var clientsHeaderDesc: String {
+        lang == .zh
+            ? "自动检测本机 MCP 客户端配置状态；写入前先展示完整 JSON Diff 预览，并自动生成 .bak 备份。"
+            : "Detects local MCP clients automatically. Shows a full JSON diff preview and creates a .bak backup before writing."
+    }
+    var clientConfiguredBadge: String { lang == .zh ? "已配置" : "Configured" }
+    var clientInstalledBadge: String { lang == .zh ? "已安装" : "Installed" }
+    var clientNotDetectedBadge: String { lang == .zh ? "未检测到" : "Not Found" }
+    var clientPreviewAndWrite: String { lang == .zh ? "预览并写入" : "Preview & Write" }
+    var clientUpdateConfig: String { lang == .zh ? "更新配置" : "Update Config" }
+    var clientDiffTitle: String { lang == .zh ? "配置变更预览" : "Config Diff Preview" }
+    var clientDiffBefore: String { lang == .zh ? "写入前" : "Before" }
+    var clientDiffAfter: String { lang == .zh ? "写入后（将保留其他所有配置）" : "After (All other keys preserved)" }
+    var clientDiffNewFile: String { lang == .zh ? "（将新建配置文件）" : "(Will create new config file)" }
+    var clientConfirmWrite: String { lang == .zh ? "确认备份并写入" : "Backup & Write" }
+    var clientConflictTitle: String { lang == .zh ? "检测到 Gemini for Mac 与 Antigravity 双重注册" : "Duplicate Gemini for Mac & Antigravity Registration" }
+    var clientConflictDesc: String {
+        lang == .zh
+            ? "Gemini for Mac 原生本地 MCP 与 ~/.gemini/config/mcp_config.json 同时包含 GDG。若客户端同时读取两者，可能导致工具 ID 重复冲突；建议仅保留你实际使用的接入方式。"
+            : "Both Gemini for Mac native Local MCP and ~/.gemini/config/mcp_config.json register GDG. If read together, duplicate tool IDs may appear."
+    }
+
+    func clientBackupNotice(_ backupName: String) -> String {
+        lang == .zh
+            ? "写入前将自动备份原文件为 \(backupName)，并采用原子替换防止写入中断损坏。"
+            : "Existing file will be backed up as \(backupName) and replaced atomically."
+    }
+
+    func clientWriteSuccess(_ clientName: String) -> String {
+        lang == .zh ? "已为 \(clientName) 写入 GDG 配置。" : "Wrote GDG config for \(clientName)."
+    }
+
+    func clientWriteSuccessWithBackup(_ clientName: String, _ backupName: String) -> String {
+        lang == .zh ? "已为 \(clientName) 更新配置（原文件已备份至 \(backupName)）。" : "Updated \(clientName) config (backup saved as \(backupName))."
+    }
+
+    // Native Auto-Updater (Wave 3)
+    var softwareUpdatesTitle: String { lang == .zh ? "应用更新（纯原生）" : "Software Updates" }
+    var autoCheckUpdates: String { lang == .zh ? "自动检查 GitHub Releases 更新" : "Automatically check GitHub Releases for updates" }
+    var checkForUpdates: String { lang == .zh ? "检查更新…" : "Check for Updates…" }
+    var checkingUpdates: String { lang == .zh ? "正在检查更新…" : "Checking for updates…" }
+    var downloadUpdate: String { lang == .zh ? "下载更新" : "Download Update" }
+    var restartToUpdate: String { lang == .zh ? "重启并更新" : "Restart & Update" }
+    var openReleases: String { lang == .zh ? "前往 Releases" : "Open Releases" }
+    var updateVerifyingChecksum: String { lang == .zh ? "正在校验 SHA-256…" : "Verifying SHA-256…" }
+    var updateExtracting: String { lang == .zh ? "正在解压安装包…" : "Extracting archive…" }
+    var updateVerifyingSig: String { lang == .zh ? "正在校验代码签名…" : "Verifying code signature…" }
+    var updateInstalling: String { lang == .zh ? "正在应用更新并重启…" : "Installing and restarting…" }
+
+    func updateAvailableBanner(_ version: String) -> String {
+        lang == .zh ? "发现新版本 v\(version)" : "New version v\(version) available"
+    }
+
+    func updateReadyBanner(_ version: String) -> String {
+        lang == .zh ? "v\(version) 已就绪，点击重启更新" : "v\(version) ready — restart to update"
+    }
+
+    func upToDateStatus(_ version: String) -> String {
+        lang == .zh ? "已是最新版本 (v\(version))" : "Up to date (v\(version))"
+    }
 
     func removedWorkspaceToast(_ name: String) -> String {
         lang == .zh ? "已移除工作区「\(name)」" : "Removed workspace \"\(name)\""

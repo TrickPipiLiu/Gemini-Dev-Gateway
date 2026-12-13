@@ -7,12 +7,23 @@ let package = Package(
         .macOS(.v13)
     ],
     products: [
-        .executable(name: "GDGMenuBar", targets: ["GDGMenuBar"])
+        .executable(name: "GDGMenuBar", targets: ["GDGMenuBar"]),
+        .library(name: "GDGMenuBarCore", targets: ["GDGMenuBarCore"])
     ],
     targets: [
+        .target(
+            name: "GDGMenuBarCore",
+            path: "Sources/GDGMenuBarCore"
+        ),
         .executableTarget(
             name: "GDGMenuBar",
+            dependencies: ["GDGMenuBarCore"],
             path: "Sources/GDGMenuBar"
+        ),
+        .testTarget(
+            name: "GDGMenuBarTests",
+            dependencies: ["GDGMenuBarCore"],
+            path: "Tests/GDGMenuBarTests"
         )
     ]
 )

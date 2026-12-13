@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import GDGMenuBarCore
 
 private enum ActivityFilter: String, CaseIterable, Identifiable {
     case all
@@ -10,6 +11,7 @@ private enum ActivityFilter: String, CaseIterable, Identifiable {
 
 struct PopoverView: View {
     @ObservedObject var store: GatewayStore
+    @ObservedObject private var updater = AppUpdateChecker.shared
     @Binding var langRaw: String
     @Environment(\.openWindow) private var openWindow
 
@@ -47,6 +49,8 @@ struct PopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             headerSection
+
+            updateBannerIfNeeded
 
             if store.connected && !store.lastReloadError.isEmpty {
                 reloadErrorBanner
@@ -113,6 +117,94 @@ struct PopoverView: View {
                     .background(Color.red.opacity(0.12), in: Capsule())
             }
             languageToggle
+        }
+    }
+
+    // MARK: - Native Auto-Update Banner
+
+    @ViewBuilder
+    private var updateBannerIfNeeded: some View {
+        switch updater.status {
+        case .readyToRestart(let release):
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.caption)
+                Text(l10n.updateReadyBanner(release.version))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Button(l10n.restartToUpdate) {
+                    updater.installReadyUpdate(activeBGJobs: store.activeBGJobs, isChinese: lang == .zh)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.mini)
+            }
+            .padding(8)
+            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.green.opacity(0.28), lineWidth: 1)
+            )
+        case .available(let release):
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.blue)
+                    .font(.caption)
+                Text(l10n.updateAvailableBanner(release.version))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                if release.canAutoInstall {
+                    Button(l10n.downloadUpdate) {
+                        updater.downloadAndPrepare(release, silent: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                } else {
+                    Button(l10n.openReleases) {
+                        updater.openReleasesPage(for: release)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(8)
+            .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.blue.opacity(0.24), lineWidth: 1)
+            )
+        case .downloading(let release, let progress, false):
+            HStack(spacing: 8) {
+                ProgressView(value: progress)
+                    .frame(width: 72)
+                Text("v\(release.version) · \(Int(progress * 100))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(l10n.cancelTimer) {
+                    updater.cancelDownload()
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        case .verifying(_, let stage, false):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(stage == .checksum ? l10n.updateVerifyingChecksum : (stage == .extracting ? l10n.updateExtracting : l10n.updateVerifyingSig))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        default:
+            EmptyView()
         }
     }
 
@@ -810,6 +902,11 @@ struct PopoverView: View {
                     openSettingsWindow()
                 }
                 .keyboardShortcut(",", modifiers: .command)
+
+                Button(l10n.checkForUpdates) {
+                    Task { await updater.checkForUpdates(userInitiated: true) }
+                }
+                .disabled(updater.status.isBusy)
 
                 Divider()
 
