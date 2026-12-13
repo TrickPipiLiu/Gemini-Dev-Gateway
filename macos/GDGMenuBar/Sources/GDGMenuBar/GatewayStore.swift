@@ -45,6 +45,7 @@ struct AuditEventDTO: Codable, Identifiable {
     let seq: UInt64?
     let timestamp: String
     let trace_id: String?
+    let client: String?
     let tool: String
     let lane: String
     let command: String?
@@ -102,6 +103,39 @@ struct WorkspaceMutationDTO: Codable {
     let workspaces: [String]
 }
 
+struct ModeResponseDTO: Codable {
+    let mode: GatewayMode
+    let persisted: Bool?
+    let persist_error: String?
+}
+
+struct KillAllResponseDTO: Codable {
+    let mode: GatewayMode
+    let stopped_jobs: Int
+    let persisted: Bool?
+    let persist_error: String?
+}
+
+struct ProfileStatusDTO: Codable, Identifiable {
+    let id: String
+    let name: String
+    let risk_level: String
+    let description: String
+    let binaries: [String]
+    let excluded: [String]
+    let extra_paths: [String]?
+    let enabled: Bool
+}
+
+struct ProfilesResponseDTO: Codable {
+    let profiles: [ProfileStatusDTO]
+}
+
+struct AuditQueryResponseDTO: Codable {
+    let events: [AuditEventDTO]
+    let total: Int
+}
+
 struct GatewayStatusDTO: Codable {
     let version: String?
     let exe_path: String?
@@ -112,6 +146,8 @@ struct GatewayStatusDTO: Codable {
     let policy_path: String
     let audit_log_path: String
     let workspaces: [String]
+    let hard_deny_paths: [String]?
+    let extra_paths: [String]?
     let active_bg_jobs: Int
     let bg_jobs: [BGJobDTO]?
     let recent_events: [AuditEventDTO]?
@@ -119,6 +155,8 @@ struct GatewayStatusDTO: Codable {
     let mcp_rejected_requests: Int64?
     let last_mcp_request_at: String?
     let last_mcp_reject_reason: String?
+    let last_reload_error: String?
+    let last_reload_at: String?
 }
 
 @MainActor
@@ -132,12 +170,18 @@ final class GatewayStore: ObservableObject {
     @Published var policyPath: String = NSString(string: "~/.config/gdg/policy.yaml").expandingTildeInPath
     @Published var auditLogPath: String = NSString(string: "~/.local/state/gdg/audit.jsonl").expandingTildeInPath
     @Published var workspaces: [String] = []
+    @Published var hardDenyPaths: [String] = []
+    @Published var extraPaths: [String] = []
     @Published var activeBGJobs: Int = 0
     @Published var bgJobs: [BGJobDTO] = []
     @Published var bgLogsByID: [String: String] = [:]
+    @Published var bgPreviewURLsByID: [String: URL] = [:]
     @Published var recentEvents: [AuditEventDTO] = []
     @Published var lastError: String?
     @Published var workspaceError: String?
+    @Published var lastRemovedWorkspace: String?
+    @Published var lastReloadError: String = ""
+    @Published var lastReloadAt: Date? = nil
     @Published var isBootstrapping: Bool = false
     @Published var loginItemEnabled: Bool = false
     @Published var loginItemRequiresApproval: Bool = false
@@ -147,13 +191,30 @@ final class GatewayStore: ObservableObject {
     @Published var lastMCPRequestAt: Date? = nil
     @Published var lastMCPRejectReason: String = ""
 
+    // Wave 2: Stack Profiles & Audit Search
+    @Published var profiles: [ProfileStatusDTO] = []
+    @Published var profileError: String?
+    @Published var isMutatingProfile: Bool = false
+    @Published var auditResults: [AuditEventDTO] = []
+    @Published var isLoadingAudit: Bool = false
+
+    // Wave 2 (P2-2 & P2-3): Notifications & Timed Review Auto-Restore
+    @Published var unreadAlertCount: Int = 0
+    @Published var notificationsEnabled: Bool = NotificationManager.shared.isEnabled
+    @Published var reviewAutoRestoreAt: Date? = nil
+
     private let client: UnixSocketClient
     private var timer: Timer?
+    private var reviewRestoreTask: Task<Void, Never>?
+    private var undoWorkspaceTask: Task<Void, Never>?
     private var isPopoverOpen: Bool = false
     private var refreshTask: Task<Void, Never>?
     private var mutationTask: Task<Void, Never>?
     private var stateVersion: UInt64 = 0
     private var didAutoBootstrap: Bool = false
+    private var lastNotifiedDenySeq: UInt64 = 0
+    private var hasSeededEventSeq: Bool = false
+    private var previousRunningJobs: [String: BGJobDTO] = [:]
 
     init() {
         let sockPath = NSString(string: "~/.local/run/gdg.sock").expandingTildeInPath
@@ -171,11 +232,20 @@ final class GatewayStore: ObservableObject {
         guard isPopoverOpen != open else { return }
         isPopoverOpen = open
         if open {
+            unreadAlertCount = 0
             refreshLoginItemState()
             refreshMCPConfigState()
             refresh()
         }
         rescheduleTimer()
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool) {
+        notificationsEnabled = enabled
+        NotificationManager.shared.isEnabled = enabled
+        if enabled {
+            NotificationManager.shared.requestAuthorizationIfNeeded()
+        }
     }
 
     func refreshMCPConfigState() {
@@ -217,12 +287,14 @@ final class GatewayStore: ObservableObject {
                 let status = try JSONDecoder().decode(GatewayStatusDTO.self, from: data)
                 if Task.isCancelled { return }
                 await MainActor.run {
-                    // Discard stale poll if a mutation occurred in-flight.
                     guard self.stateVersion == expectedVersion else { return }
                     self.connected = true
                     self.version = status.version ?? ""
                     self.exePath = status.exe_path ?? ""
                     self.mode = status.mode
+                    if status.mode != .reviewAll {
+                        self.cancelReviewAutoRestore()
+                    }
                     self.pid = status.pid
                     self.uptimeSec = status.uptime_sec
                     if !status.policy_path.isEmpty {
@@ -232,19 +304,35 @@ final class GatewayStore: ObservableObject {
                         self.auditLogPath = status.audit_log_path
                     }
                     self.workspaces = status.workspaces
+                    self.hardDenyPaths = status.hard_deny_paths ?? []
+                    self.extraPaths = status.extra_paths ?? []
                     self.activeBGJobs = status.active_bg_jobs
-                    self.bgJobs = (status.bg_jobs ?? []).filter { $0.running }
-                    self.recentEvents = (status.recent_events ?? []).reversed()
+
+                    let runningJobs = (status.bg_jobs ?? []).filter { $0.running }
+                    self.detectBGJobExits(newRunning: runningJobs)
+                    self.bgJobs = runningJobs
+
+                    let reversedEvents = (status.recent_events ?? []).reversed()
+                    self.recentEvents = Array(reversedEvents)
+                    self.processNewAlertNotifications(events: status.recent_events ?? [])
+
                     self.mcpTotalRequests = status.mcp_total_requests ?? 0
                     self.mcpRejectedRequests = status.mcp_rejected_requests ?? 0
                     self.lastMCPRejectReason = status.last_mcp_reject_reason ?? ""
+                    let iso = ISO8601DateFormatter()
                     if let rawTS = status.last_mcp_request_at, !rawTS.isEmpty {
-                        self.lastMCPRequestAt = ISO8601DateFormatter().date(from: rawTS)
+                        self.lastMCPRequestAt = iso.date(from: rawTS)
                     } else {
                         self.lastMCPRequestAt = nil
                     }
+                    self.lastReloadError = status.last_reload_error ?? ""
+                    if let reloadTS = status.last_reload_at, !reloadTS.isEmpty {
+                        self.lastReloadAt = iso.date(from: reloadTS)
+                    } else {
+                        self.lastReloadAt = nil
+                    }
                     self.lastError = nil
-                    // Upgrade convergence: reload LaunchAgent if plist/exe path or binary SHA-256 differs.
+
                     if !self.didAutoBootstrap && DaemonBootstrapper.needsDaemonReload(
                         runningExePath: status.exe_path,
                         runningSHA256: status.binary_sha256
@@ -259,7 +347,6 @@ final class GatewayStore: ObservableObject {
                     guard self.stateVersion == expectedVersion else { return }
                     self.connected = false
                     self.lastError = error.localizedDescription
-                    // Zero-terminal first-launch auto-bootstrap if daemon isn't running yet
                     if !self.didAutoBootstrap && DaemonBootstrapper.resolveDaemonBinary() != nil {
                         self.didAutoBootstrap = true
                         self.startGateway()
@@ -267,6 +354,39 @@ final class GatewayStore: ObservableObject {
                 }
             }
         }
+    }
+
+    private func processNewAlertNotifications(events: [AuditEventDTO]) {
+        let maxSeq = events.compactMap { $0.seq }.max() ?? 0
+        if !hasSeededEventSeq {
+            hasSeededEventSeq = true
+            lastNotifiedDenySeq = maxSeq
+            return
+        }
+        for ev in events {
+            guard let seq = ev.seq, seq > lastNotifiedDenySeq else { continue }
+            if ev.decision == "HARD_DENY" {
+                if !isPopoverOpen {
+                    unreadAlertCount += 1
+                }
+                NotificationManager.shared.notifyHardDeny(
+                    tool: ev.tool,
+                    command: ev.fullCommand,
+                    reason: ev.reason ?? ""
+                )
+            }
+        }
+        if maxSeq > lastNotifiedDenySeq {
+            lastNotifiedDenySeq = maxSeq
+        }
+    }
+
+    private func detectBGJobExits(newRunning: [BGJobDTO]) {
+        let newIDs = Set(newRunning.map { $0.job_id })
+        for (oldID, oldJob) in previousRunningJobs where !newIDs.contains(oldID) {
+            NotificationManager.shared.notifyBGJobExited(bin: oldJob.bin, pid: oldJob.pid)
+        }
+        previousRunningJobs = Dictionary(uniqueKeysWithValues: newRunning.map { ($0.job_id, $0) })
     }
 
     func startGateway() {
@@ -277,7 +397,6 @@ final class GatewayStore: ObservableObject {
         Task.detached(priority: .userInitiated) {
             do {
                 try DaemonBootstrapper.ensureDaemonRunning()
-                // Bounded exponential backoff probe: 100ms -> 200ms -> 400ms -> 800ms
                 let backoffNS: [UInt64] = [100_000_000, 200_000_000, 400_000_000, 800_000_000]
                 for delay in backoffNS {
                     try? await Task.sleep(nanoseconds: delay)
@@ -308,8 +427,6 @@ final class GatewayStore: ObservableObject {
         }
     }
 
-    /// Serializes control-plane mutations in strict FIFO order so rapid shortcuts (⌘1/⌘2/⌘3)
-    /// or concurrent clicks never overwrite newer UI state with out-of-order responses.
     private func enqueueMutation(_ work: @escaping () async -> Void) {
         let previous = mutationTask
         mutationTask = Task { @MainActor in
@@ -319,25 +436,33 @@ final class GatewayStore: ObservableObject {
     }
 
     func setMode(_ newMode: GatewayMode) {
+        if newMode != .reviewAll {
+            cancelReviewAutoRestore()
+        }
         stateVersion &+= 1
         let targetVersion = stateVersion
         let client = self.client
         enqueueMutation { [weak self] in
             guard let self else { return }
-            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            let result: Result<ModeResponseDTO, Error> = await Task.detached(priority: .userInitiated) {
                 do {
                     let body = try JSONEncoder().encode(["mode": newMode.rawValue])
-                    _ = try client.request(method: "POST", path: "/v1/mode", body: body)
-                    return .success(())
+                    let data = try client.request(method: "POST", path: "/v1/mode", body: body)
+                    let resp = try JSONDecoder().decode(ModeResponseDTO.self, from: data)
+                    return .success(resp)
                 } catch {
                     return .failure(error)
                 }
             }.value
             switch result {
-            case .success:
+            case .success(let resp):
                 if self.stateVersion == targetVersion {
-                    self.mode = newMode
-                    self.lastError = nil
+                    self.mode = resp.mode
+                    if let pErr = resp.persist_error, !pErr.isEmpty {
+                        self.lastError = "Mode switched in memory, but persist failed: \(pErr)"
+                    } else {
+                        self.lastError = nil
+                    }
                     self.refresh()
                 }
             case .failure(let error):
@@ -346,12 +471,61 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    func setReviewModeWithTimer(minutes: Int) {
+        if mode != .reviewAll {
+            setMode(.reviewAll)
+        }
+        cancelReviewAutoRestore()
+        let target = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        reviewAutoRestoreAt = target
+        reviewRestoreTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.mode == .reviewAll else { return }
+                self.reviewAutoRestoreAt = nil
+                self.setMode(.autoDev)
+            }
+        }
+    }
+
+    func cancelReviewAutoRestore() {
+        reviewRestoreTask?.cancel()
+        reviewRestoreTask = nil
+        reviewAutoRestoreAt = nil
+    }
+
     func addWorkspace(path: String) {
         mutateWorkspace(action: "add", path: path)
     }
 
+    func addWorkspaces(paths: [String]) {
+        for p in paths {
+            mutateWorkspace(action: "add", path: p)
+        }
+    }
+
     func removeWorkspace(path: String) {
+        lastRemovedWorkspace = path
+        undoWorkspaceTask?.cancel()
+        undoWorkspaceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if self?.lastRemovedWorkspace == path {
+                    self?.lastRemovedWorkspace = nil
+                }
+            }
+        }
         mutateWorkspace(action: "remove", path: path)
+    }
+
+    func undoRemoveWorkspace() {
+        guard let path = lastRemovedWorkspace else { return }
+        undoWorkspaceTask?.cancel()
+        undoWorkspaceTask = nil
+        lastRemovedWorkspace = nil
+        addWorkspace(path: path)
     }
 
     private func mutateWorkspace(action: String, path: String) {
@@ -384,6 +558,94 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    func fetchProfiles() {
+        let client = self.client
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try client.request(method: "GET", path: "/v1/profiles")
+                let resp = try JSONDecoder().decode(ProfilesResponseDTO.self, from: data)
+                await MainActor.run {
+                    self.profiles = resp.profiles
+                    self.profileError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self.profileError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func setProfileEnabled(id: String, enabled: Bool) {
+        stateVersion &+= 1
+        let targetVersion = stateVersion
+        isMutatingProfile = true
+        profileError = nil
+        let client = self.client
+        enqueueMutation { [weak self] in
+            guard let self else { return }
+            struct Payload: Encodable {
+                let id: String
+                let enabled: Bool
+            }
+            let result: Result<ProfilesResponseDTO, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let body = try JSONEncoder().encode(Payload(id: id, enabled: enabled))
+                    let data = try client.request(method: "POST", path: "/v1/profiles", body: body)
+                    let resp = try JSONDecoder().decode(ProfilesResponseDTO.self, from: data)
+                    return .success(resp)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            self.isMutatingProfile = false
+            switch result {
+            case .success(let resp):
+                self.profiles = resp.profiles
+                self.profileError = nil
+                if self.stateVersion == targetVersion {
+                    self.refresh()
+                }
+            case .failure(let error):
+                self.profileError = error.localizedDescription
+            }
+        }
+    }
+
+    func queryAudit(limit: Int = 200, decision: String = "all", clientFilter: String = "", query: String = "") {
+        isLoadingAudit = true
+        let client = self.client
+        var comps = URLComponents()
+        comps.path = "/v1/audit"
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if !decision.isEmpty && decision != "all" {
+            items.append(URLQueryItem(name: "decision", value: decision))
+        }
+        if !clientFilter.isEmpty {
+            items.append(URLQueryItem(name: "client", value: clientFilter))
+        }
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "q", value: query))
+        }
+        comps.queryItems = items
+        let path = comps.string ?? "/v1/audit"
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let data = try client.request(method: "GET", path: path)
+                let resp = try JSONDecoder().decode(AuditQueryResponseDTO.self, from: data)
+                await MainActor.run {
+                    self.auditResults = resp.events
+                    self.isLoadingAudit = false
+                }
+            } catch {
+                await MainActor.run {
+                    self.isLoadingAudit = false
+                }
+            }
+        }
+    }
+
     func fetchBGLogs(jobID: String, tail: Int = 30) {
         let client = self.client
         let encodedID = jobID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? jobID
@@ -392,8 +654,12 @@ final class GatewayStore: ObservableObject {
             do {
                 let data = try client.request(method: "GET", path: path)
                 let resp = try JSONDecoder().decode(BGLogsDTO.self, from: data)
+                let previewURL = Self.detectLoopbackURL(in: resp.logs)
                 await MainActor.run {
                     self.bgLogsByID[jobID] = resp.logs
+                    if let url = previewURL {
+                        self.bgPreviewURLsByID[jobID] = url
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -403,7 +669,21 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    nonisolated static func detectLoopbackURL(in logs: String) -> URL? {
+        let pattern = #"https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d{2,5}(?:/[^\s"'<>]*)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let range = NSRange(logs.startIndex..<logs.endIndex, in: logs)
+        let matches = regex.matches(in: logs, options: [], range: range)
+        guard let last = matches.last, let swiftRange = Range(last.range, in: logs) else {
+            return nil
+        }
+        return URL(string: String(logs[swiftRange]))
+    }
+
     func stopJob(_ jobID: String) {
+        previousRunningJobs.removeValue(forKey: jobID)
         stateVersion &+= 1
         let targetVersion = stateVersion
         let client = self.client
@@ -421,6 +701,7 @@ final class GatewayStore: ObservableObject {
             switch result {
             case .success:
                 self.bgLogsByID.removeValue(forKey: jobID)
+                self.bgPreviewURLsByID.removeValue(forKey: jobID)
                 self.lastError = nil
                 if self.stateVersion == targetVersion {
                     self.refresh()
@@ -432,26 +713,34 @@ final class GatewayStore: ObservableObject {
     }
 
     func killAllAndLock() {
+        previousRunningJobs.removeAll()
+        cancelReviewAutoRestore()
         stateVersion &+= 1
         let targetVersion = stateVersion
         let client = self.client
         enqueueMutation { [weak self] in
             guard let self else { return }
-            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            let result: Result<KillAllResponseDTO, Error> = await Task.detached(priority: .userInitiated) {
                 do {
-                    _ = try client.request(method: "POST", path: "/v1/kill-all")
-                    return .success(())
+                    let data = try client.request(method: "POST", path: "/v1/kill-all")
+                    let resp = try JSONDecoder().decode(KillAllResponseDTO.self, from: data)
+                    return .success(resp)
                 } catch {
                     return .failure(error)
                 }
             }.value
             switch result {
-            case .success:
+            case .success(let resp):
                 self.mode = .readOnly
                 self.activeBGJobs = 0
                 self.bgJobs = []
                 self.bgLogsByID.removeAll()
-                self.lastError = nil
+                self.bgPreviewURLsByID.removeAll()
+                if let pErr = resp.persist_error, !pErr.isEmpty {
+                    self.lastError = "Locked READ_ONLY in memory, but persist failed: \(pErr)"
+                } else {
+                    self.lastError = nil
+                }
                 if self.stateVersion == targetVersion {
                     self.refresh()
                 }
@@ -482,6 +771,7 @@ final class GatewayStore: ObservableObject {
             "MCP Requests: total=\(mcpTotalRequests), rejected=\(mcpRejectedRequests)",
             "Last MCP Request: \(lastMCPRequestAt.map { ISO8601DateFormatter().string(from: $0) } ?? "never")",
             "Launch at Login: \(loginState)",
+            "Policy Reload Error Present: \(!lastReloadError.isEmpty)",
             "Recent Events (window): \(recentEvents.count) (alerts: \(alertEvents.count))"
         ]
         if !lastMCPRejectReason.isEmpty {
