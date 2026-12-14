@@ -55,7 +55,7 @@ make install
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.6.0 GDG_BUILD=1 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.6.1 GDG_BUILD=2 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### Option 4: Headless CLI-Only LaunchAgent (No Menu Bar App)

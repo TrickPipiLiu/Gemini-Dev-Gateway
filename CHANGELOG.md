@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-14
+
+### 修复与优化
+- **修复 `dev_exec` 与 `dev_bg` 未按 `extra_paths` 解析可执行文件的问题**：`Runner.RunBinary` 与 `BGManager.Start` 改为按前置 `extra_paths`（如 `~/.local/bin`、`~/.dotnet`、`~/.cargo/bin`）后的合成子进程 `PATH` 解析裸命令路径，解决 `launchd` 守护进程精简 `PATH` 下找不到用户目录白名单工具/脚本的问题，并补充回归单测 `TestRunBinaryResolvesFromExtraPaths`。
+
 ## [0.6.0] - 2026-12-13
 
 ### 新增

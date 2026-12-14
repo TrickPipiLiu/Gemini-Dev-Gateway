@@ -56,7 +56,7 @@ make install
 正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
 
 ```bash
-GDG_VERSION=0.6.0 GDG_BUILD=1 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.6.1 GDG_BUILD=2 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### 方式四：无 UI 纯 CLI LaunchAgent 模式
