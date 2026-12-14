@@ -171,9 +171,10 @@ func (m *BGManager) Start(bin string, args []string, cwd string) (BGJobInfo, err
 	m.mu.Unlock()
 
 	rb := NewRingBuffer(p.Limits.MaxBGLogBytes)
-	cmd := exec.Command(bin, args...)
+	env := buildEnv(p)
+	cmd := exec.Command(resolveExecutable(bin, env), args...)
 	cmd.Dir = cwd
-	cmd.Env = buildEnv(p)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = rb
 	cmd.Stderr = rb

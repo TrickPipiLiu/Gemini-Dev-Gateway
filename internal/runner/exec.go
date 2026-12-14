@@ -200,9 +200,10 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	cmd := exec.Command(bin, args...)
+	env := buildEnv(p)
+	cmd := exec.Command(resolveExecutable(bin, env), args...)
 	cmd.Dir = cwd
-	cmd.Env = buildEnv(p)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdoutBuf := newCappedBuffer(maxCaptureBytes)
@@ -327,6 +328,32 @@ func buildEnv(p *config.Policy) []string {
 		env = append(env, k+"="+v)
 	}
 	return env
+}
+
+// resolveExecutable resolves bare command names against the synthesized child PATH
+// (which prepends policy extra_paths such as ~/.local/bin, ~/.dotnet, ~/.cargo/bin)
+// rather than relying on os/exec.LookPath against the launchd daemon's minimal PATH.
+func resolveExecutable(bin string, env []string) string {
+	if bin == "" || strings.ContainsRune(bin, os.PathSeparator) {
+		return bin
+	}
+	var pathVal string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			pathVal = kv[len("PATH="):]
+			break
+		}
+	}
+	for _, dir := range filepath.SplitList(pathVal) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, bin)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	return bin
 }
 
 func truncateHeadTail(s string, maxBytes, headBytes, tailBytes int) (string, bool) {

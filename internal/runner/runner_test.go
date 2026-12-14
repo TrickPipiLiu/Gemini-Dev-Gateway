@@ -209,3 +209,46 @@ func TestBGManagerMaxJobsAndStopAllActive(t *testing.T) {
 		t.Fatalf("expected stopped job status still queryable: %v", err)
 	}
 }
+
+func TestRunBinaryResolvesFromExtraPaths(t *testing.T) {
+	ws := t.TempDir()
+	stateDir := t.TempDir()
+	extraBinDir := t.TempDir()
+
+	customBin := filepath.Join(extraBinDir, "gdg-extra-hello")
+	script := "#!/bin/sh\nprintf 'EXTRA_OK:%s' \"$1\"\n"
+	if err := os.WriteFile(customBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write custom binary: %v", err)
+	}
+
+	// Ensure extraBinDir is NOT in the daemon process PATH.
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	yamlStr := `
+version: 1
+mode: AUTO_DEV
+workspaces:
+  - ` + ws + `
+extra_paths:
+  - ` + extraBinDir + `
+env_passthrough:
+  - PATH
+`
+	p, err := config.Parse([]byte(yamlStr))
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
+	}
+	r, err := runner.NewRunner(config.NewStaticStore(p), stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	res := r.RunBinary(context.Background(), "gdg-extra-hello", []string{"world"}, ws, 5)
+	if res.ExitCode != 0 {
+		t.Fatalf("expected exit 0 resolving binary from extra_paths, got %d (stderr=%s)", res.ExitCode, res.Stderr)
+	}
+	if res.Stdout != "EXTRA_OK:world" {
+		t.Fatalf("unexpected stdout: %q", res.Stdout)
+	}
+}
