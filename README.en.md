@@ -14,12 +14,12 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 - **Dual-Lane MCP Policy Gateway**: 8 orthogonal tools split cleanly across Lane A (`destructiveHint: false` for zero-prompt dev workflows) and Lane B (`destructiveHint: true` for native human approval cards).
 - **Deterministic Security Kernel**:
   - `workspace_paths_only` boundary enforcement on read/search tools (`cat`, `ls`, `head`, `tail`, `wc`, `find`, `grep`, `rg`, `fd`) with pattern-position awareness for `grep`/`rg`.
-  - Bash AST allowlist (`mvdan.cc/sh/v3`) for `dev_shell_safe` and kernel hard-deny AST checks for `elevated_exec` (blocks `sudo`, `rm -rf -- /`, glued short-flag paths, and secret assignments).
+  - Strict Bash AST node allowlist (`mvdan.cc/sh/v3`) for `dev_shell_safe` in `AUTO_DEV` mode (switching to kernel hard-deny + remote Git escalation checks in `TURBO` mode), and kernel hard-deny AST checks for `elevated_exec` (blocks `sudo`, `rm -rf -- /`, glued short-flag paths, and secret assignments).
   - Symlink-safe atomic file editing (`os.Lstat`, 5 MB write cap), constant-time Bearer token auth, HTTP/UDS `MaxBytesReader`, and automatic secret redaction in both command output and `audit.jsonl`.
 - **Native macOS Menu Bar App (`Gemini Dev Gateway.app`)**:
   - Self-contained `.app` bundle (embeds `GDGMenuBar`, `gdg` daemon, custom vector `AppIcon.icns`, and `policy.example.yaml`) distributed via a standard drag-to-Applications `.dmg`.
   - Zero-terminal first-launch bootstrap, native `SMAppService` Launch at Login toggle, SHA-256 automatic daemon upgrade convergence, and custom 18pt CoreGraphics monochrome template menu bar icon with state badges.
-  - Zero-YAML workspace management (`+` native folder picker, reveal in Finder, hover remove) backed by comment-preserving atomic `policy.yaml` updates, semantic ambient Mode Card (`⌘1`/`⌘2`/`⌘3`), filterable (`All`/`Alerts`) Accordion activity feed, background job live tail logs drawer, read-only Gemini MCP config detection banner, bilingual **中文 / EN** switcher, two-step Kill Switch, and one-click sanitized diagnostics report.
+  - Zero-YAML workspace management (`+` native folder picker, reveal in Finder, hover remove) backed by comment-preserving atomic `policy.yaml` updates, 4-mode semantic ambient Mode Card (**Auto** `⌘1` / **Review** `⌘2` / **Read-Only** `⌘3` / **Turbo** `⌘4` — Turbo auto-allows workspace scripts & Python heredocs silently while still enforcing kernel hard-deny rules & remote git approval, with optional auto-restore timer), filterable (`All`/`Alerts`) Accordion activity feed, background job live tail logs drawer, read-only Gemini MCP config detection banner, bilingual **中文 / EN** switcher, two-step Kill Switch, and one-click sanitized diagnostics report.
 
 ## macOS Installation
 
@@ -55,7 +55,7 @@ make install
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.6.1 GDG_BUILD=2 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.7.0 GDG_BUILD=3 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### Option 4: Headless CLI-Only LaunchAgent (No Menu Bar App)
@@ -137,9 +137,24 @@ When Bearer token authentication is enabled, pass `["proxy-stdio", "--client", "
 - **Tool calls denied for workspace**: Click **`+`** in the menu bar to add your trusted project folder and verify the target path lies inside an allowed workspace.
 - **Connection issues after upgrading/reinstalling GDG**: Reopen the menu bar app to automatically sync `~/.local/bin/gdg` and converge the daemon; if tool schemas changed, reconnect the entry in Gemini for Mac **Connected Apps** to refresh its local cache.
 
+## Operating Modes
+
+| Mode | Shortcut | Behavior & Guardrails |
+| :--- | :---: | :--- |
+| **Auto (`AUTO_DEV` · Default)** | `⌘1` | Allowlisted dev tools and safe shell pipelines run silently; non-allowlisted or high-risk commands escalate to native human approval cards. |
+| **Review (`REVIEW_ALL`)** | `⌘2` | All mutating and execution commands escalate to native human approval cards; supports optional `15m` / `30m` / `1h` auto-restore back to Auto. |
+| **Read-Only (`READ_ONLY`)** | `⌘3` | Locks all writes, background starts, and Lane B elevated commands; read-only queries only (also activated immediately by the Kill Switch). |
+| **Turbo (`TURBO`)** | `⌘4` | Workspace commands and scripts (including `python3 - << 'EOF'` heredocs, loops, variables, and workspace-relative executables like `.venv/bin/python`) run silently via Lane A; **still enforces** workspace boundaries, kernel hard-deny rules (`sudo`, `rm -rf /`, out-of-workspace `rm`, `hard_deny_paths`), and Git remote/history-rewrite approval (`push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` still escalate to `elevated_git_remote`). Displays a bottom-right lightning-bolt menu bar badge and supports optional `30m` / `1h` / `2h` auto-restore back to Auto. |
+
+> **How to activate `v0.7.0+` & Turbo Mode in Gemini for Mac**:
+> 1. Upgrade via in-app **Check for Updates → Restart & Update** or `install.sh`, then relaunch **Gemini Dev Gateway.app** (automatically converges the daemon and syncs `~/.local/bin/gdg`).
+> 2. Switch to **Turbo** (`⌘4`) in the menu bar app (a bottom-right lightning-bolt badge appears on the menu bar icon).
+> 3. In Gemini for Mac **Customize > Connected Apps**, remove and re-add GDG once (using `/Users/<your-username>/.local/bin/gdg proxy-stdio --client gemini-mac`), then start a **new conversation** so Gemini refreshes its cached MCP tool descriptions and routes heredocs/scripts to zero-prompt `dev_shell_safe` instead of jumping straight to `elevated_exec`.
+
 ## Security & Trust Model
 
 - **Workspace Trust Boundary**: Auto-approved build/test toolchains (`go test`, `npm`/`pnpm` scripts, `swift build`, `dotnet test`) and repository `.git/hooks` execute code inside the repository. Only add trusted project directories under `workspaces:` in `~/.config/gdg/policy.yaml` — never add your entire home directory (`~`) or untrusted download folders.
+- **Turbo Mode Boundary (`TURBO`)**: `TURBO` is strictly opt-in (default remains `AUTO_DEV`). While shell/argument-level kernel hard-deny checks, `hard_deny_paths` validation, remote Git escalation, and output/audit secret redaction remain enforced, arbitrary interpreter scripts (e.g., Python/Node) execute with the local macOS user's privileges and GDG cannot inspect runtime syscalls inside script bodies. Enable `TURBO` only in trusted workspaces and pair with the optional auto-restore timer or Kill Switch when needed.
 - **Same-User Loopback Boundary**: When `GDG_AUTH_TOKEN` is unset, `Host`/`Origin` checks block browser CSRF and DNS Rebinding, but other non-browser processes running as the same local user can still reach `127.0.0.1:8770/mcp` (see [docs/SECURITY.en.md](docs/SECURITY.en.md) for details).
 - **Fail-Closed Defaults**: Empty `workspaces` blocks all workspace operations until configured; secrets (`~/.ssh/**`, `~/.aws/**`, `.env*`, private keys) are hard-denied across both lanes and automatically redacted from command output and `audit.jsonl`.
 

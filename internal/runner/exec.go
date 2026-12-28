@@ -201,7 +201,7 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	defer cancel()
 
 	env := buildEnv(p)
-	cmd := exec.Command(resolveExecutable(bin, env), args...)
+	cmd := exec.Command(resolveExecutable(bin, cwd, env), args...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -333,8 +333,16 @@ func buildEnv(p *config.Policy) []string {
 // resolveExecutable resolves bare command names against the synthesized child PATH
 // (which prepends policy extra_paths such as ~/.local/bin, ~/.dotnet, ~/.cargo/bin)
 // rather than relying on os/exec.LookPath against the launchd daemon's minimal PATH.
-func resolveExecutable(bin string, env []string) string {
-	if bin == "" || strings.ContainsRune(bin, os.PathSeparator) {
+// Relative paths containing a path separator (e.g. .venv/bin/python or ./scripts/run.sh)
+// are resolved against cwd so exec.Command does not look them up in the daemon's own CWD.
+func resolveExecutable(bin, cwd string, env []string) string {
+	if bin == "" {
+		return bin
+	}
+	if strings.ContainsRune(bin, os.PathSeparator) {
+		if !filepath.IsAbs(bin) && cwd != "" {
+			return filepath.Join(cwd, bin)
+		}
 		return bin
 	}
 	var pathVal string

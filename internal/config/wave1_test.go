@@ -70,6 +70,18 @@ workspaces:
 		t.Fatalf("expected persisted mode REVIEW_ALL, got %s", reloaded2.Get().Mode)
 	}
 
+	// Switch to TURBO and verify persistence + reload.
+	if err := reloaded.UpdateMode(ModeTurbo); err != nil {
+		t.Fatalf("UpdateMode(TURBO): %v", err)
+	}
+	reloaded3, err := NewStore(policyFile)
+	if err != nil {
+		t.Fatalf("NewStore after TURBO: %v", err)
+	}
+	if reloaded3.Get().Mode != ModeTurbo {
+		t.Fatalf("expected persisted mode TURBO, got %s", reloaded3.Get().Mode)
+	}
+
 	// After UpdateMode persists to disk, manual edits to mode in policy.yaml must hot-reload cleanly
 	// on the same Store instance that executed UpdateMode (overrideMode was cleared on persist).
 	done := make(chan struct{})

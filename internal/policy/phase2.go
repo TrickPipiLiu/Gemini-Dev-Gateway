@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/local/gemini-dev-gateway/internal/config"
@@ -41,6 +42,49 @@ func (e *Evaluator) EvaluateShellSafe(script, cwd string) EvalResult {
 			Reason:          "gateway is in REVIEW_ALL mode; human approval required",
 			RecommendedTool: "elevated_exec",
 			CanonicalCWD:    canonCWD,
+		}
+	}
+
+	if p.Mode == config.ModeTurbo {
+		if strings.TrimSpace(script) == "" {
+			return EvalResult{
+				Decision:  DecisionDeny,
+				RiskLevel: "LOW",
+				RuleID:    "shell.empty_script",
+				Reason:    "empty script",
+			}
+		}
+		if err := security.CheckHardDenyScript(script, canonCWD, pg); err != nil {
+			return EvalResult{
+				Decision:  DecisionDeny,
+				RiskLevel: "CRITICAL",
+				RuleID:    "security.hard_deny_ast",
+				Reason:    err.Error(),
+			}
+		}
+		if dec, ruleID, reason := security.InspectShellGitCalls(script, p.Git.Escalate, p.Git.DenyFlags); dec != "" {
+			if dec == "HARD_DENY" {
+				return EvalResult{
+					Decision:  DecisionDeny,
+					RiskLevel: "CRITICAL",
+					RuleID:    ruleID,
+					Reason:    reason,
+				}
+			}
+			return EvalResult{
+				Decision:        DecisionEscalate,
+				RiskLevel:       "HIGH",
+				RuleID:          ruleID,
+				Reason:          reason,
+				RecommendedTool: "elevated_git_remote",
+				AllowedHint:     slices.Clone(p.Git.AutoAllow),
+				CanonicalCWD:    canonCWD,
+			}
+		}
+		return EvalResult{
+			Decision:     DecisionAllow,
+			RuleID:       "shell.turbo_allow",
+			CanonicalCWD: canonCWD,
 		}
 	}
 

@@ -318,3 +318,91 @@ func TestMCPDualLaneRoundTrip(t *testing.T) {
 		t.Fatalf("expected AUTO_DEV with recorded blocked events, got %+v", status)
 	}
 }
+
+func TestMCPTurboModeHeredocAutoAllowAndGuardrails(t *testing.T) {
+	ws := t.TempDir()
+	stateDir := t.TempDir()
+	yamlStr := `
+version: 1
+mode: TURBO
+workspaces:
+  - ` + ws + `
+env_passthrough:
+  - PATH
+  - HOME
+git:
+  auto_allow: ["status", "diff", "log"]
+  escalate: ["push", "reset", "rebase", "clean"]
+  deny_flags: ["-c", "-C"]
+`
+	p, err := config.Parse([]byte(yamlStr))
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
+	}
+	store := config.NewStaticStore(p)
+	eval := policy.NewEvaluator(store)
+	run, err := runner.NewRunner(store, stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	bg := runner.NewBGManager(store)
+	defer bg.ShutdownAll()
+	aud, err := audit.NewLogger(stateDir, 5, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := mcpserver.New(store, eval, run, bg, aud)
+	t1, t2 := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	srvSession, err := srv.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer srvSession.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "turbo-test-client", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer session.Close()
+
+	// 1. gateway_status reports TURBO mode.
+	var status mcpserver.GatewayStatusOutput
+	callJSONTool(t, session, "gateway_status", map[string]any{}, &status)
+	if status.Mode != config.ModeTurbo {
+		t.Fatalf("expected TURBO mode in gateway_status, got %s", status.Mode)
+	}
+
+	// 2. dev_shell_safe auto-allows heredoc Python script without approval prompt.
+	var shOK mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_shell_safe", map[string]any{
+		"script": "python3 - << 'EOF'\nprint('turbo-ok')\nEOF",
+		"cwd":    ws,
+	}, &shOK)
+	if shOK.Decision != policy.DecisionAllow || shOK.Result == nil || shOK.Result.ExitCode != 0 || !strings.Contains(shOK.Result.Stdout, "turbo-ok") {
+		t.Fatalf("expected TURBO dev_shell_safe heredoc AUTO_ALLOW with turbo-ok, got %+v", shOK)
+	}
+
+	// 3. dev_shell_safe still hard-denies sudo.
+	var shDeny mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_shell_safe", map[string]any{
+		"script": "sudo id",
+		"cwd":    ws,
+	}, &shDeny)
+	if shDeny.Decision != policy.DecisionDeny {
+		t.Fatalf("expected TURBO sudo HARD_DENY, got %+v", shDeny)
+	}
+
+	// 4. dev_shell_safe still escalates git push to elevated_git_remote.
+	var shPush mcpserver.ToolResponse
+	callJSONTool(t, session, "dev_shell_safe", map[string]any{
+		"script": "git push origin main",
+		"cwd":    ws,
+	}, &shPush)
+	if shPush.Decision != policy.DecisionEscalate || shPush.RecommendedTool != "elevated_git_remote" {
+		t.Fatalf("expected TURBO git push ESCALATION_REQUIRED -> elevated_git_remote, got %+v", shPush)
+	}
+}

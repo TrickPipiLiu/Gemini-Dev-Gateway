@@ -1,9 +1,9 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.6）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.7）
 
 **简体中文** | [English](docs/DESIGN.en.md)
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
-- **版本**：`v1.6`（已同步 v0.6.0 纯原生自动更新引擎、多客户端配置探测与 Diff 写入、技术栈预设包与 `/v1/profiles`、内存审计检索 `/v1/audit`、模式持久化、`dev_fs_edit` v2 与菜单栏视图拆分）
+- **版本**：`v1.7`（已同步 v0.7.0 `TURBO` 极速审批模式、`CheckHardDenyCommand`/`InspectShellGitCalls`、相对路径可执行文件解析、纯原生自动更新引擎、多客户端配置探测与 Diff 写入、技术栈预设包、内存审计检索与菜单栏视图拆分）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -57,7 +57,7 @@ flowchart TB
     end
 
     subgraph PDP["策略决策层 (PDP)"]
-        MODE["全局模式闸门 (AUTO_DEV / REVIEW_ALL / READ_ONLY)"]
+        MODE["全局模式闸门 (AUTO_DEV / REVIEW_ALL / READ_ONLY / TURBO)"]
         HD["内核硬拒绝检查 (Hard Deny AST / 路径 / sudo)"]
         AST["白名单 AST 解析 (mvdan.cc/sh) + realpath 归一化"]
         RULE["规则评估器 (policy.yaml + 信任仓库覆盖)"]
@@ -97,9 +97,10 @@ flowchart TB
    - 支持可选静态 `Authorization: Bearer <token>` 校验。
 2. **双通道升级协议（全路径经过 PDP）**：
    - **全局模式闸门**：
-     - `AUTO_DEV`：Lane A 命中白名单自动放行，高危升级至 Lane B；Lane B 过内核 `Hard Deny` 后执行。
+     - `AUTO_DEV`（默认）：Lane A 命中白名单自动放行，高危升级至 Lane B；Lane B 过内核 `Hard Deny` 后执行。
      - `REVIEW_ALL`：Lane A 一律返回 `ESCALATION_REQUIRED`，强制所有执行走 Lane B 人工审批。
-     - `READ_ONLY`：仅放行 `gateway_status` 及只读查询，**硬阻断所有写入与全部 Lane B 调用**。
+     - `READ_ONLY`：仅放行 `gateway_status` 及只读查询，**硬阻断所有写入与全部 Lane B 调用**（Kill Switch 一键切换至此模式并覆盖 `TURBO`）。
+     - `TURBO`（极速审批，按需显式开启）：Lane A 的 `dev_exec` 与 `dev_shell_safe` 跳过严格白名单/AST 节点白名单，改为执行工作区边界 + 内核硬拒绝（`CheckHardDenyCommand` / `CheckHardDenyScript`）+ Git 远端审批守护（`InspectShellGitCalls`，`git push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 仍返回 `ESCALATION_REQUIRED` 引导至 `elevated_git_remote`，`git.deny_flags` 仍 `HARD_DENY`），从而实现工作区内任意研发脚本（含 `python3 - << 'EOF'` heredoc）零弹窗流转。
    - **Lane A（自动通道，`destructiveHint: false`）**：经 PDP 完整流水线裁决；若命中高危规则，拒绝执行并返回结构化升级载荷：
      ```json
      {
@@ -128,13 +129,13 @@ flowchart TB
 ### 4.1 Meta 工具（只读状态）
 | 工具名 | 注解 | 参数 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `gateway_status` | `readOnlyHint: true`, `destructiveHint: false` | 无 | 返回当前运行模式、允许的工作区路径、活跃后台进程摘要、最近 5 条拦截记录。 |
+| `gateway_status` | `readOnlyHint: true`, `destructiveHint: false` | 无 | 返回当前运行模式（`TURBO` / `AUTO_DEV` / `REVIEW_ALL` / `READ_ONLY`）、允许的工作区路径、活跃后台进程摘要、最近 5 条拦截记录。 |
 
 ### 4.2 Lane A 工具（自动放行通道，`destructiveHint: false`）
 | 工具名 | 参数 | 核心校验规则 |
 | :--- | :--- | :--- |
-| `dev_exec` | `bin: string`, `args: string[]`, `cwd: string`, `timeout_sec?: int` | `cwd` 必须在工作区内；支持按工具定义的 `leading_value_flags`（如 `pnpm --filter web build`）精准提取子命令后匹配 `binaries.auto_allow`（Fail-Closed）；校验 `deny_flags`；拆解所有独立参数与 `--flag=value` 形式，相对路径基于 `cwd` 归一化后校验不得命中 `hard_deny_paths`。 |
-| `dev_shell_safe` | `script: string`, `cwd: string`, `timeout_sec?: int` | 采用**严格 AST 节点白名单**（`mvdan.cc/sh/v3/syntax`）：仅允许 `File -> Stmt -> BinaryCmd (|, &&, ||) -> CallExpr`、纯字面量参数（`Lit`）与目标在工作区内的安全重定向（`>`、`>>`、`2>&1`）。任何 `CmdSubst`、`ProcSubst`（`<(...)`）、`ArithmExp`、Here-Doc、函数/循环/`eval`/`source` 一律返回 `ESCALATION_REQUIRED`。 |
+| `dev_exec` | `bin: string`, `args: string[]`, `cwd: string`, `timeout_sec?: int` | `cwd` 必须在工作区内；`AUTO_DEV` 模式下按 `leading_value_flags` 精准提取子命令后匹配 `binaries.auto_allow`（Fail-Closed）、校验 `deny_flags` 与 `hard_deny_paths`；`TURBO` 模式下跳过白名单限制并支持工作区相对路径可执行文件（如 `.venv/bin/python`，由 `resolveExecutable` 按 `cwd` 解析），强制执行 `CheckHardDenyCommand` 与 Git 远端审批/禁用参数守护。 |
+| `dev_shell_safe` | `script: string`, `cwd: string`, `timeout_sec?: int` | 零弹窗首选 Shell 工具：`AUTO_DEV` 模式下采用**严格 AST 节点白名单**（`mvdan.cc/sh/v3/syntax`，仅允许 `\|`/`&&`/`\|\|`、纯字面量参数与工作区内安全重定向，Here-Doc/循环/变量展开一律返回 `ESCALATION_REQUIRED`）；`TURBO` 模式下切为 `CheckHardDenyScript` + `InspectShellGitCalls`，允许工作区内任意脚本（含 `python3 - << 'EOF'` heredoc）零弹窗执行，同时仍硬拒绝内核红线并将 `git push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 升级至 `elevated_git_remote`。 |
 | `dev_git` | `action: enum`, `args?: string[]`, `cwd: string` | `action` 仅限 `status/diff/log/show/add/commit/fetch/pull/branch/checkout/switch/stash`；硬屏蔽 `-c`、`-C`（强制走 `cwd`）、`--config-env`、`--upload-pack` 等参数；执行时强制注入 `GIT_TERMINAL_PROMPT=0` 与 `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` 防止交互挂起，并通过透传 `SSH_AUTH_SOCK` 复用宿主机 `ssh-agent` 认证。 |
 | `dev_fs_edit` | `op: "read"\|"write"\|"patch"`, `path: string`, `content?: string`, `old_text?: string`, `new_text?: string` | 仅用于跨出 Connected Folders 的同工作区关联项目；经 `realpath` 校验严禁逃逸出 `workspaces` 或命中 `hard_deny_paths`；写入采用**同目录临时文件 + `fsync` + `os.Rename` 原子写**；`patch` 模式要求 `old_text` 在文件中**唯一匹配**，否则报错拒绝。 |
 | `dev_bg` | `action: "start"\|"logs"\|"status"\|"stop"\|"list"`, `job_id?: string`, `bin?: string`, `args?: string[]`, `cwd?: string`, `tail_lines?: int` | `start` 命令必须通过 `dev_exec` 策略校验；并发上限默认 5 个；单 Job 环形日志缓冲上限 `1 MB`；默认空闲 TTL 2 小时自动清理。 |
@@ -142,7 +143,7 @@ flowchart TB
 ### 4.3 Lane B 工具（高危人工审批通道，`destructiveHint: true`）
 | 工具名 | 参数 | 核心校验规则 |
 | :--- | :--- | :--- |
-| `elevated_exec` | `command: string`, `cwd: string`, `reason: string`, `timeout_sec?: int` | 触发原生审批卡；用户放行后先经 `READ_ONLY` 模式检查，再由 `mvdan.cc/sh` AST 解析执行内核 `hard_deny` 检查（阻断 `sudo`、`rm -rf /`、`mkfs`、`dd`、读取 `~/.ssh` 私钥等），通过后执行并写入高危审计日志。 |
+| `elevated_exec` | `command: string`, `cwd: string`, `reason: string`, `timeout_sec?: int` | 高危回落通道（仅在 Lane A 返回 `ESCALATION_REQUIRED` 后调用），必定触发原生审批卡；用户放行后先经 `READ_ONLY` 模式检查，再由 `mvdan.cc/sh` AST 解析执行内核 `hard_deny` 检查（阻断 `sudo`、`rm -rf /`、`mkfs`、`dd`、读取 `~/.ssh` 私钥等），通过后执行并写入高危审计日志。 |
 | `elevated_git_remote` | `action: "push"\|"reset"\|"rebase"\|"clean"\|"tag"`, `args?: string[]`, `cwd: string`, `reason: string` | 触发原生审批卡；同样注入 `GIT_TERMINAL_PROMPT=0` 与 `BatchMode=yes`；对 `--force` 推送至 `main`/`master` 在卡片 `reason` 与审计日志中显式标记 `CRITICAL`。 |
 
 ---
@@ -153,7 +154,7 @@ flowchart TB
 
 ```yaml
 version: 1
-mode: AUTO_DEV # AUTO_DEV | REVIEW_ALL | READ_ONLY
+mode: AUTO_DEV # AUTO_DEV | REVIEW_ALL | READ_ONLY | TURBO
 
 server:
   listen: "127.0.0.1:8770"
@@ -300,9 +301,9 @@ GDG 是**应用层代理策略网关**，而非 OS 内核级强隔离容器：
 Gemini-Dev-Gateway/
 ├── README.md                        # 开源安装、安全信任边界与验证说明（简体中文）
 ├── README.en.md                     # 开源安装、安全信任边界与验证说明（English）
-├── DESIGN.md                        # 本架构设计文档（v1.6，简体中文）
+├── DESIGN.md                        # 本架构设计文档（v1.7，简体中文）
 ├── docs/
-│   ├── DESIGN.en.md                 # 架构设计文档（v1.6，English）
+│   ├── DESIGN.en.md                 # 架构设计文档（v1.7，English）
 │   ├── CONTRIBUTING.en.md           # 贡献指南（English）
 │   ├── SECURITY.en.md               # 安全策略（English）
 │   ├── REMEDIATION_PLAN.md          # 四角色全方位审查修复方案与验收清单
@@ -336,15 +337,16 @@ Gemini-Dev-Gateway/
 │   │   ├── profiles.go              # 技术栈预设包（Stack Profile）AST 允许清单与启停
 │   │   └── policy_test.go           # 热重载、模式覆盖保留与非法配置单测
 │   ├── security/
-│   │   ├── security.go              # HTTPGuardDynamic（Host/Origin/恒定时间 Token/MaxBytesReader）、PathGuard、密钥脱敏
-│   │   ├── ast_allowlist.go         # mvdan.cc/sh 严格 AST 白名单与内核 hard-deny 脚本检查
+│   │   ├── security.go              # HTTPGuardDynamic、PathGuard、密钥脱敏、CheckHardDenyScript/Command 与 InspectShellGitCalls
+│   │   ├── ast_allowlist.go         # mvdan.cc/sh 严格 AST 白名单
 │   │   ├── security_test.go
 │   │   └── p0_security_test.go
 │   ├── policy/
-│   │   ├── evaluator.go             # Lane A/B 决策引擎（含 workspace_paths_only 与 grep/rg 模式位豁免）
-│   │   ├── phase2.go                # dev_shell_safe AST 流水线与 dev_fs_edit 评估
+│   │   ├── evaluator.go             # Lane A/B 决策引擎（含 TURBO 模式、workspace_paths_only 与 grep/rg 模式位豁免）
+│   │   ├── phase2.go                # dev_shell_safe（AUTO_DEV AST 白名单 / TURBO 内核硬拒绝+Git 守护）与 dev_fs_edit 评估
 │   │   ├── evaluator_test.go
 │   │   ├── phase2_test.go
+│   │   ├── turbo_test.go            # TURBO 模式 heredoc/脚本放行、内核硬拒绝与 Git 远端审批单测
 │   │   └── p0_security_test.go
 │   ├── runner/
 │   │   ├── exec.go                  # Direct execve、PATH/环境合成、4MB 捕获上限、超时与 4KB+12KB 截断

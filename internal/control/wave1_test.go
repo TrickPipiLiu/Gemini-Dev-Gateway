@@ -83,6 +83,27 @@ func TestControlServerPersistsModeAndKillSwitchAndExposesReloadError(t *testing.
 		t.Fatalf("expected REVIEW_ALL persisted on disk, got %s", reloaded.Get().Mode)
 	}
 
+	// 1b. POST /v1/mode -> TURBO should persist to policy.yaml and be overridden by Kill Switch.
+	resp, err = client.Post("http://unix/v1/mode", "application/json", bytes.NewBufferString(`{"mode":"TURBO"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/mode (TURBO): %v", err)
+	}
+	var tr control.ModeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if tr.Mode != config.ModeTurbo || !tr.Persisted || tr.PersistError != "" {
+		t.Fatalf("expected persisted TURBO response, got %+v", tr)
+	}
+	reloadedTurbo, err := config.NewStore(policyFile)
+	if err != nil {
+		t.Fatalf("reload policy after TURBO: %v", err)
+	}
+	if reloadedTurbo.Get().Mode != config.ModeTurbo {
+		t.Fatalf("expected TURBO persisted on disk, got %s", reloadedTurbo.Get().Mode)
+	}
+
 	// 2. POST /v1/kill-all should persist READ_ONLY to policy.yaml.
 	resp, err = client.Post("http://unix/v1/kill-all", "application/json", nil)
 	if err != nil {

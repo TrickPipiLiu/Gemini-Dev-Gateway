@@ -5,6 +5,7 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
     case autoDev = "AUTO_DEV"
     case reviewAll = "REVIEW_ALL"
     case readOnly = "READ_ONLY"
+    case turbo = "TURBO"
 
     var id: String { rawValue }
 
@@ -13,6 +14,7 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
         case .autoDev: return "Auto"
         case .reviewAll: return "Review"
         case .readOnly: return "Read-Only"
+        case .turbo: return "Turbo"
         }
     }
 
@@ -21,6 +23,7 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
         case .autoDev: return "Allowlisted dev tools run silently; high-risk asks for approval."
         case .reviewAll: return "All commands escalate to native human approval cards."
         case .readOnly: return "Writes, background starts, and elevated commands are locked."
+        case .turbo: return "Turbo: workspace commands & scripts run silently; kernel hard-deny & git remote approvals remain enforced."
         }
     }
 
@@ -29,6 +32,7 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
         case .autoDev: return "checkmark.shield"
         case .reviewAll: return "hand.raised.fill"
         case .readOnly: return "lock.shield.fill"
+        case .turbo: return "bolt.shield.fill"
         }
     }
 
@@ -37,6 +41,7 @@ enum GatewayMode: String, Codable, CaseIterable, Identifiable {
         case .autoDev: return .green
         case .reviewAll: return .orange
         case .readOnly: return .blue
+        case .turbo: return .purple
         }
     }
 }
@@ -198,14 +203,15 @@ final class GatewayStore: ObservableObject {
     @Published var auditResults: [AuditEventDTO] = []
     @Published var isLoadingAudit: Bool = false
 
-    // Wave 2 (P2-2 & P2-3): Notifications & Timed Review Auto-Restore
+    // Wave 2 (P2-2 & P2-3): Notifications & Timed Mode Auto-Restore (Review / Turbo)
     @Published var unreadAlertCount: Int = 0
     @Published var notificationsEnabled: Bool = NotificationManager.shared.isEnabled
-    @Published var reviewAutoRestoreAt: Date? = nil
+    @Published var modeAutoRestoreAt: Date? = nil
+    @Published var modeAutoRestoreSource: GatewayMode? = nil
 
     private let client: UnixSocketClient
     private var timer: Timer?
-    private var reviewRestoreTask: Task<Void, Never>?
+    private var modeRestoreTask: Task<Void, Never>?
     private var undoWorkspaceTask: Task<Void, Never>?
     private var isPopoverOpen: Bool = false
     private var refreshTask: Task<Void, Never>?
@@ -292,8 +298,8 @@ final class GatewayStore: ObservableObject {
                     self.version = status.version ?? ""
                     self.exePath = status.exe_path ?? ""
                     self.mode = status.mode
-                    if status.mode != .reviewAll {
-                        self.cancelReviewAutoRestore()
+                    if let source = self.modeAutoRestoreSource, status.mode != source {
+                        self.cancelModeAutoRestore()
                     }
                     self.pid = status.pid
                     self.uptimeSec = status.uptime_sec
@@ -436,8 +442,8 @@ final class GatewayStore: ObservableObject {
     }
 
     func setMode(_ newMode: GatewayMode) {
-        if newMode != .reviewAll {
-            cancelReviewAutoRestore()
+        if let source = modeAutoRestoreSource, newMode != source {
+            cancelModeAutoRestore()
         }
         stateVersion &+= 1
         let targetVersion = stateVersion
@@ -471,28 +477,31 @@ final class GatewayStore: ObservableObject {
         }
     }
 
-    func setReviewModeWithTimer(minutes: Int) {
-        if mode != .reviewAll {
-            setMode(.reviewAll)
+    func setTimedMode(_ targetMode: GatewayMode, minutes: Int) {
+        if mode != targetMode {
+            setMode(targetMode)
         }
-        cancelReviewAutoRestore()
+        cancelModeAutoRestore()
         let target = Date().addingTimeInterval(TimeInterval(minutes * 60))
-        reviewAutoRestoreAt = target
-        reviewRestoreTask = Task { [weak self] in
+        modeAutoRestoreAt = target
+        modeAutoRestoreSource = targetMode
+        modeRestoreTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self, self.mode == .reviewAll else { return }
-                self.reviewAutoRestoreAt = nil
+                guard let self, self.mode == targetMode else { return }
+                self.modeAutoRestoreAt = nil
+                self.modeAutoRestoreSource = nil
                 self.setMode(.autoDev)
             }
         }
     }
 
-    func cancelReviewAutoRestore() {
-        reviewRestoreTask?.cancel()
-        reviewRestoreTask = nil
-        reviewAutoRestoreAt = nil
+    func cancelModeAutoRestore() {
+        modeRestoreTask?.cancel()
+        modeRestoreTask = nil
+        modeAutoRestoreAt = nil
+        modeAutoRestoreSource = nil
     }
 
     func addWorkspace(path: String) {
@@ -714,7 +723,7 @@ final class GatewayStore: ObservableObject {
 
     func killAllAndLock() {
         previousRunningJobs.removeAll()
-        cancelReviewAutoRestore()
+        cancelModeAutoRestore()
         stateVersion &+= 1
         let targetVersion = stateVersion
         let client = self.client

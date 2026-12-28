@@ -3,7 +3,7 @@
 # Security model is Fail-Closed: empty `workspaces` or empty binary rules are denied by default.
 
 version: 1
-mode: AUTO_DEV # AUTO_DEV | REVIEW_ALL | READ_ONLY
+mode: AUTO_DEV # AUTO_DEV | REVIEW_ALL | READ_ONLY | TURBO
 
 server:
   listen: "127.0.0.1:8770"

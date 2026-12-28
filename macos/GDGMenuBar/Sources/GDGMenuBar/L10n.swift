@@ -236,9 +236,11 @@ struct L10n {
         case (.zh, .autoDev): return "自动"
         case (.zh, .reviewAll): return "全审"
         case (.zh, .readOnly): return "只读"
+        case (.zh, .turbo): return "极速"
         case (.en, .autoDev): return "Auto"
         case (.en, .reviewAll): return "Review"
         case (.en, .readOnly): return "Read-Only"
+        case (.en, .turbo): return "Turbo"
         }
     }
 
@@ -247,9 +249,11 @@ struct L10n {
         case (.zh, .autoDev): return "白名单研发工具零弹窗放行，高危操作自动弹出人工审批卡。"
         case (.zh, .reviewAll): return "全部命令均升级为原生人工审批卡片，逐条确认后执行。"
         case (.zh, .readOnly): return "锁定全部写入、后台任务启动与高危执行通道，仅限只读查询。"
+        case (.zh, .turbo): return "极速审批：工作区内任意脚本/命令（含 Python heredoc）零弹窗放行；仍强制内核硬拒绝与 Git 远端审批。"
         case (.en, .autoDev): return "Allowlisted dev tools run silently; high-risk asks for approval."
         case (.en, .reviewAll): return "All commands escalate to native human approval cards."
         case (.en, .readOnly): return "Writes, background starts, and elevated commands are locked."
+        case (.en, .turbo): return "Turbo: workspace commands & scripts (incl. Python heredocs) run silently; kernel hard-deny & git remote approvals remain enforced."
         }
     }
 

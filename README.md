@@ -14,12 +14,12 @@
 - **双通道 MCP 策略网关**：8 个正交工具按通道清晰拆分——Lane A（`destructiveHint: false`）实现常规研发零弹窗流转，Lane B（`destructiveHint: true`）触发 Gemini for Mac 原生人工审批卡片。
 - **确定性代码级安全内核**：
   - 读/搜工具（`cat`、`ls`、`head`、`tail`、`wc`、`find`、`grep`、`rg`、`fd`）强制启用 `workspace_paths_only` 工作区围栏，并为 `grep`/`rg` 提供搜索模式位感知。
-  - `dev_shell_safe` 采用严格 Bash AST 节点白名单（`mvdan.cc/sh/v3`），`elevated_exec` 强制执行内核硬拒绝 AST 校验（拦截 `sudo`、`rm -rf -- /`、短参粘连路径与敏感变量赋值）。
+  - `dev_shell_safe` 在 `AUTO_DEV` 模式下采用严格 Bash AST 节点白名单（`mvdan.cc/sh/v3`），在 `TURBO` 模式下切为内核硬拒绝 AST + Git 远端审批守护；`elevated_exec` 强制执行内核硬拒绝 AST 校验（拦截 `sudo`、`rm -rf -- /`、短参粘连路径与敏感变量赋值）。
   - 符号链接安全的原子文件编辑（`os.Lstat`、5 MB 写入上限）、恒定时间 Bearer Token 鉴权、HTTP/UDS `MaxBytesReader`，以及命令输出与 `audit.jsonl` 全字段密钥自动脱敏。
 - **原生 macOS 菜单栏应用（`Gemini Dev Gateway.app`）**：
   - 自包含 `.app` 应用包（内置 `GDGMenuBar`、`gdg` 守护进程、矢量 `AppIcon.icns` 与 `policy.example.yaml`），通过标准拖拽式 `.dmg` 镜像分发。
   - 零终端首次启动自动引导、原生 `SMAppService` 开机自启、SHA-256 守护进程自动升级收敛，以及带状态角标的 18pt CoreGraphics 矢量单色菜单栏模板图标。
-  - 零 YAML 图形化工作区管理（`+` 原生目录选择器、Finder 定位、悬停移除，底层保留注释原子写回 `policy.yaml`）、语义氛围模式卡（`⌘1`/`⌘2`/`⌘3`）、支持 **全部 / 拦截** 筛选的手风琴审计流、后台任务实时日志抽屉、只读 Gemini MCP 配置检测引导条、**中文 / EN** 双语切换、两步防误触 Kill Switch 与一键脱敏诊断报告。
+  - 零 YAML 图形化工作区管理（`+` 原生目录选择器、Finder 定位、悬停移除，底层保留注释原子写回 `policy.yaml`）、四档语义氛围模式卡（**自动** `⌘1` / **全审** `⌘2` / **只读** `⌘3` / **极速 `TURBO`** `⌘4`——极速模式允许工作区内任意脚本与 Python heredoc 零弹窗放行，同时仍强制内核硬拒绝与 Git 远端审批，并支持可选定时恢复自动模式）、支持 **全部 / 拦截** 筛选的手风琴审计流、后台任务实时日志抽屉、只读 Gemini MCP 配置检测引导条、**中文 / EN** 双语切换、两步防误触 Kill Switch 与一键脱敏诊断报告。
 
 ## macOS 安装方式
 
@@ -56,7 +56,7 @@ make install
 正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
 
 ```bash
-GDG_VERSION=0.6.1 GDG_BUILD=2 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.7.0 GDG_BUILD=3 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### 方式四：无 UI 纯 CLI LaunchAgent 模式
@@ -138,9 +138,24 @@ gdg --init-config
 - **调用工具后提示工作区被拒绝**：在菜单栏点击 **`+`** 添加受信任的项目目录，并确认目标路径位于已授权工作区内。
 - **升级或重装 GDG 后连接异常**：重新打开菜单栏应用会自动同步 `~/.local/bin/gdg` 并收敛守护进程；若工具定义有变更，在 Gemini for Mac 的 **关联应用** 中重新关联即可刷新本地缓存。
 
+## 运行模式
+
+| 模式 | 快捷键 | 行为与安全边界 |
+| :--- | :---: | :--- |
+| **自动（`AUTO_DEV` · 默认）** | `⌘1` | 白名单研发工具与安全管道零弹窗放行；非白名单与高危命令升级至原生人工审批卡。 |
+| **全审（`REVIEW_ALL`）** | `⌘2` | 全部写入与执行命令均升级为原生人工审批卡，逐条确认后执行；支持 `15m` / `30m` / `1h` 定时自动恢复回自动模式。 |
+| **只读（`READ_ONLY`）** | `⌘3` | 锁定全部写入、后台任务启动与 Lane B 高危执行通道，仅保留只读查询；Kill Switch 一键切换至此模式。 |
+| **极速（`TURBO`）** | `⌘4` | 工作区内任意脚本与命令（含 `python3 - << 'EOF'` heredoc、循环、变量与工作区相对路径脚本如 `.venv/bin/python`）经 Lane A 零弹窗放行；**仍强制执行**工作区边界、内核硬拒绝红线（`sudo`、`rm -rf /`、工作区外 `rm`、`hard_deny_paths`）以及 Git 远端/改写历史审批（`push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 仍走 `elevated_git_remote`）。菜单栏图标叠加右下角闪电角标，并支持可选 `30m` / `1h` / `2h` 定时自动恢复回自动模式。 |
+
+> **新版本升级与极速模式生效步骤（Gemini for Mac）**：
+> 1. 通过应用内 **检查更新 → 重启并更新** 或 `install.sh` 升级至 `v0.7.0+` 并重启 **Gemini Dev Gateway.app**（自动收敛守护进程并同步 `~/.local/bin/gdg`）。
+> 2. 在菜单栏点击 **极速**（或按 `⌘4`）开启极速模式（菜单栏图标右下角出现闪电角标）。
+> 3. 在 Gemini for Mac 的 **自定义 > 关联应用** 中删除旧的 GDG 关联并重新添加一次（使用 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac`），然后**新建一个对话**，即可刷新本地缓存的 MCP 工具描述，使模型优先将 `python3 - << 'EOF'` 等脚本路由至零弹窗的 `dev_shell_safe`，而非直接跳转 `elevated_exec`。
+
 ## 安全模型与信任边界
 
 - **工作区信任边界**：自动放行的构建/测试工具链（`go test`、`npm`/`pnpm` 脚本、`swift build`、`dotnet test`）与 Git 钩子（`.git/hooks`）会执行仓库内的代码。请仅将受信任的项目目录加入 `workspaces`，切勿添加整个用户主目录（`~`）或不可信的下载目录。
+- **极速模式边界（`TURBO`）**：`TURBO` 为显式按需开启模式（默认保持 `AUTO_DEV`）。虽然网关在 Shell/参数层仍强制内核硬拒绝、`hard_deny_paths` 校验、Git 远端审批与输出/审计脱敏，但 Python/Node 等通用解释器脚本代码体本身以当前 macOS 用户权限运行，应用层无法拦截脚本内部发起的运行时系统调用。请仅在受信任工作区按需使用，并可配合定时恢复自动模式或 Kill Switch 随时收回权限。
 - **本机同用户访问边界**：未配置 `GDG_AUTH_TOKEN` 时，`Host`/`Origin` 校验可阻断浏览器 CSRF 与 DNS Rebinding，但本机同用户的其他非浏览器进程仍可直接访问 `127.0.0.1:8770/mcp`（详情见 [SECURITY.md](SECURITY.md)）。
 - **默认拒绝（Fail-Closed）**：未配置 `workspaces` 时拒绝全部工作区操作；敏感路径（`~/.ssh/**`、`~/.aws/**`、`.env*`、私钥文件）在双通道均被硬拒绝，且命令输出与 `audit.jsonl` 自动脱敏。
 

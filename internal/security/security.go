@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -370,52 +371,9 @@ func checkHardDenyScriptDepth(script, cwd string, pg *PathGuard, depth int) erro
 			}
 			cmdBase := filepath.Base(effArgs[0])
 
-			// 1. Block privilege escalation and system-destructive commands.
-			switch cmdBase {
-			case "sudo", "su", "doas", "pkexec":
-				violation = fmt.Errorf("privilege escalation command %q is hard-denied", cmdBase)
+			if err := checkHardDenyBaseAndArgs(cmdBase, effArgs, cwd, pg); err != nil {
+				violation = err
 				return false
-			case "mkfs", "fdisk", "shutdown", "reboot", "halt", "poweroff":
-				violation = fmt.Errorf("system destructive command %q is hard-denied", cmdBase)
-				return false
-			}
-			if strings.HasPrefix(cmdBase, "mkfs.") {
-				violation = fmt.Errorf("filesystem formatting command %q is hard-denied", cmdBase)
-				return false
-			}
-
-			// 2. Block dd writing to /dev/.
-			if cmdBase == "dd" {
-				for _, a := range effArgs[1:] {
-					if strings.HasPrefix(a, "of=/dev/") {
-						violation = fmt.Errorf("raw device write %q is hard-denied", a)
-						return false
-					}
-				}
-			}
-
-			// 3. Block rm targeting catastrophic paths or anything outside configured workspaces
-			//    (applies to both recursive and non-recursive rm).
-			if cmdBase == "rm" {
-				endOfFlags := false
-				for _, a := range effArgs[1:] {
-					if !endOfFlags && a == "--" {
-						endOfFlags = true
-						continue
-					}
-					if !endOfFlags && strings.HasPrefix(a, "-") {
-						continue
-					}
-					trimmed := strings.TrimSpace(a)
-					if trimmed == "/" || trimmed == "/*" || trimmed == "~" || trimmed == "~/" || trimmed == "$HOME" || trimmed == "${HOME}" {
-						violation = fmt.Errorf("catastrophic rm target %q is hard-denied", a)
-						return false
-					}
-					if _, err := pg.ValidateWorkspacePath(a, cwd); err != nil {
-						violation = fmt.Errorf("rm outside workspace (%q) is hard-denied: %v", a, err)
-						return false
-					}
-				}
 			}
 
 			// 4. Inspect nested shell invocations (sh/bash/zsh/dash/ksh -c <script>).
@@ -525,6 +483,236 @@ func unwrapCommandWrappers(words []*syntax.Word, args []string) ([]*syntax.Word,
 		}
 	}
 	return words, args
+}
+
+// checkHardDenyBaseAndArgs enforces kernel hard-deny rules on a single unwrapped command.
+func checkHardDenyBaseAndArgs(cmdBase string, effArgs []string, cwd string, pg *PathGuard) error {
+	// 1. Block privilege escalation and system-destructive commands.
+	switch cmdBase {
+	case "sudo", "su", "doas", "pkexec":
+		return fmt.Errorf("privilege escalation command %q is hard-denied", cmdBase)
+	case "mkfs", "fdisk", "shutdown", "reboot", "halt", "poweroff":
+		return fmt.Errorf("system destructive command %q is hard-denied", cmdBase)
+	}
+	if strings.HasPrefix(cmdBase, "mkfs.") {
+		return fmt.Errorf("filesystem formatting command %q is hard-denied", cmdBase)
+	}
+
+	// 2. Block dd writing to /dev/.
+	if cmdBase == "dd" {
+		for _, a := range effArgs[1:] {
+			if strings.HasPrefix(a, "of=/dev/") {
+				return fmt.Errorf("raw device write %q is hard-denied", a)
+			}
+		}
+	}
+
+	// 3. Block rm targeting catastrophic paths or anything outside configured workspaces
+	//    (applies to both recursive and non-recursive rm).
+	if cmdBase == "rm" {
+		endOfFlags := false
+		for _, a := range effArgs[1:] {
+			if !endOfFlags && a == "--" {
+				endOfFlags = true
+				continue
+			}
+			if !endOfFlags && strings.HasPrefix(a, "-") {
+				continue
+			}
+			trimmed := strings.TrimSpace(a)
+			if trimmed == "/" || trimmed == "/*" || trimmed == "~" || trimmed == "~/" || trimmed == "$HOME" || trimmed == "${HOME}" {
+				return fmt.Errorf("catastrophic rm target %q is hard-denied", a)
+			}
+			if _, err := pg.ValidateWorkspacePath(a, cwd); err != nil {
+				return fmt.Errorf("rm outside workspace (%q) is hard-denied: %v", a, err)
+			}
+		}
+	}
+	return nil
+}
+
+// UnwrapCommandArgs strips transparent wrapper commands (env, command, nohup, xargs)
+// from a direct execve (bin, args) invocation to expose the effective command slice.
+func UnwrapCommandArgs(bin string, args []string) []string {
+	all := make([]string, 0, 1+len(args))
+	all = append(all, bin)
+	all = append(all, args...)
+	_, eff := unwrapCommandWrappers(make([]*syntax.Word, len(all)), all)
+	return eff
+}
+
+// CheckHardDenyCommand enforces kernel hard-deny invariants on a direct execve (bin, args)
+// call (used by dev_exec in TURBO mode so it maintains full parity with CheckHardDenyScript).
+func CheckHardDenyCommand(bin string, args []string, cwd string, pg *PathGuard) error {
+	if denied, pat := pg.IsHardDenied(bin, cwd); denied {
+		return fmt.Errorf("binary %q references hard_deny_paths (%s)", bin, pat)
+	}
+	for _, a := range args {
+		if IsBareNonExistentToken(a, cwd) {
+			continue
+		}
+		for _, candidate := range extractPathCandidates(a) {
+			if denied, pat := pg.IsHardDenied(candidate, cwd); denied {
+				return fmt.Errorf("argument %q references hard_deny_paths (%s)", a, pat)
+			}
+		}
+	}
+
+	eff := UnwrapCommandArgs(bin, args)
+	if len(eff) == 0 {
+		return nil
+	}
+	cmdBase := filepath.Base(eff[0])
+	if err := checkHardDenyBaseAndArgs(cmdBase, eff, cwd, pg); err != nil {
+		return err
+	}
+
+	switch cmdBase {
+	case "sh", "bash", "zsh", "dash", "ksh":
+		for i := 1; i < len(eff); i++ {
+			a := eff[i]
+			if a == "--" {
+				break
+			}
+			if !strings.HasPrefix(a, "-") || a == "-" {
+				break
+			}
+			isCFlag := a == "-c" || (!strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c"))
+			if !isCFlag {
+				continue
+			}
+			if i+1 >= len(eff) {
+				return fmt.Errorf("nested shell %q -c missing script argument (fail-closed)", cmdBase)
+			}
+			if err := checkHardDenyScriptDepth(eff[i+1], cwd, pg, 1); err != nil {
+				return fmt.Errorf("nested shell %q -c violation: %w", cmdBase, err)
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// ExtractGitSubcommand returns the first non-flag git subcommand from git's argument slice,
+// skipping global flags and their value arguments (e.g. --no-pager, --git-dir <path>).
+func ExtractGitSubcommand(args []string) string {
+	valueFlags := []string{
+		"-c", "-C", "--git-dir", "--work-tree", "--namespace",
+		"--super-prefix", "--exec-path", "--config-env", "--list-cmds",
+	}
+	skipNext := false
+	for _, a := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if a == "--" {
+			return ""
+		}
+		if strings.HasPrefix(a, "-") {
+			if slices.Contains(valueFlags, a) {
+				skipNext = true
+			}
+			continue
+		}
+		return a
+	}
+	return ""
+}
+
+// InspectShellGitCalls walks a bash script (recursing into static nested shell -c calls) and
+// checks every unwrapped git invocation against git.deny_flags (HARD_DENY) and git.escalate
+// (ESCALATION_REQUIRED). Returns ("", "", "") if no git call requires denial or escalation.
+func InspectShellGitCalls(script string, escalateActions, denyFlags []string) (string, string, string) {
+	return inspectShellGitCallsDepth(script, escalateActions, denyFlags, 0)
+}
+
+func inspectShellGitCallsDepth(script string, escalateActions, denyFlags []string, depth int) (string, string, string) {
+	if depth > maxHardDenyScriptDepth {
+		return "HARD_DENY", "security.hard_deny_ast", fmt.Sprintf("nested shell command depth exceeds %d (fail-closed)", maxHardDenyScriptDepth)
+	}
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	file, err := parser.Parse(strings.NewReader(script), "")
+	if err != nil {
+		return "HARD_DENY", "security.hard_deny_ast", fmt.Sprintf("failed to parse shell command AST (fail-closed): %v", err)
+	}
+
+	var dec, ruleID, reason string
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if dec != "" || node == nil {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		args := make([]string, 0, len(call.Args))
+		for _, w := range call.Args {
+			args = append(args, wordToApproxString(w))
+		}
+		effWords, effArgs := unwrapCommandWrappers(call.Args, args)
+		if len(effArgs) == 0 {
+			return true
+		}
+		cmdBase := filepath.Base(effArgs[0])
+		if cmdBase == "git" {
+			if flagged := matchGitDenyFlag(effArgs[1:], denyFlags); flagged != "" {
+				dec = "HARD_DENY"
+				ruleID = "git.denied_flag"
+				reason = fmt.Sprintf("git flag %q is hard-denied to prevent config/command injection", flagged)
+				return false
+			}
+			sub := ExtractGitSubcommand(effArgs[1:])
+			if sub != "" && slices.Contains(escalateActions, sub) {
+				dec = "ESCALATION_REQUIRED"
+				ruleID = "git.remote_or_rewrite"
+				reason = fmt.Sprintf("git %s requires human approval via elevated_git_remote", sub)
+				return false
+			}
+			return true
+		}
+		switch cmdBase {
+		case "sh", "bash", "zsh", "dash", "ksh":
+			for i := 1; i < len(effArgs); i++ {
+				a := effArgs[i]
+				if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+					break
+				}
+				isCFlag := a == "-c" || (!strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c"))
+				if !isCFlag {
+					continue
+				}
+				if i+1 < len(effWords) {
+					if inner, ok := wordToStaticString(effWords[i+1]); ok {
+						d, r, msg := inspectShellGitCallsDepth(inner, escalateActions, denyFlags, depth+1)
+						if d != "" {
+							dec, ruleID, reason = d, r, msg
+							return false
+						}
+					}
+				}
+				break
+			}
+		}
+		return true
+	})
+	return dec, ruleID, reason
+}
+
+func matchGitDenyFlag(args, denyFlags []string) string {
+	for _, arg := range args {
+		for _, df := range denyFlags {
+			if arg == df || strings.HasPrefix(arg, df+"=") {
+				return df
+			}
+			if len(df) == 2 && df[0] == '-' && strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 2 {
+				if strings.ContainsRune(arg[1:], rune(df[1])) {
+					return df
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // checkNestedShellCall recursively validates static `-c <script>` payloads passed to sh/bash/zsh/dash/ksh

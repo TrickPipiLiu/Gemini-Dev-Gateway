@@ -252,3 +252,42 @@ env_passthrough:
 		t.Fatalf("unexpected stdout: %q", res.Stdout)
 	}
 }
+
+func TestRunBinaryResolvesRelativePathAgainstCWD(t *testing.T) {
+	ws := t.TempDir()
+	stateDir := t.TempDir()
+	subDir := filepath.Join(ws, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(subDir, "run.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nprintf 'REL_OK:%s' \"$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	yamlStr := `
+version: 1
+mode: TURBO
+workspaces:
+  - ` + ws + `
+env_passthrough:
+  - PATH
+`
+	p, err := config.Parse([]byte(yamlStr))
+	if err != nil {
+		t.Fatalf("parse policy: %v", err)
+	}
+	r, err := runner.NewRunner(config.NewStaticStore(p), stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	res := r.RunBinary(context.Background(), "./sub/run.sh", []string{"turbo"}, ws, 5)
+	if res.ExitCode != 0 {
+		t.Fatalf("expected exit 0 for relative binary against cwd, got %d (stderr=%s)", res.ExitCode, res.Stderr)
+	}
+	if res.Stdout != "REL_OK:turbo" {
+		t.Fatalf("unexpected stdout: %q", res.Stdout)
+	}
+}

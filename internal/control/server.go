@@ -250,9 +250,9 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Mode {
-	case config.ModeAutoDev, config.ModeReviewAll, config.ModeReadOnly:
+	case config.ModeTurbo, config.ModeAutoDev, config.ModeReviewAll, config.ModeReadOnly:
 	default:
-		http.Error(w, fmt.Sprintf("invalid mode %q (expected AUTO_DEV, REVIEW_ALL, or READ_ONLY)", req.Mode), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("invalid mode %q (expected TURBO, AUTO_DEV, REVIEW_ALL, or READ_ONLY)", req.Mode), http.StatusBadRequest)
 		return
 	}
 	persisted := s.store.Path() != ""

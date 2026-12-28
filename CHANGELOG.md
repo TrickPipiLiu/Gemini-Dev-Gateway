@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+### 新增
+- **`TURBO`（极速审批）运行模式**：新增第四档运行模式 `TURBO`（默认仍为 `AUTO_DEV`）。在 `TURBO` 模式下，Lane A 的 `dev_shell_safe` 与 `dev_exec` 跳过严格白名单/AST 节点限制，支持工作区内任意脚本与 `python3 - << 'EOF'` heredoc 零弹窗放行，同时通过 `CheckHardDenyCommand` / `CheckHardDenyScript` 与 `InspectShellGitCalls` 强制保留工作区边界、内核硬拒绝红线与 Git 远端审批（`push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 仍走 `elevated_git_remote`）；同步更新 MCP 工具描述引导优先走 Lane A，菜单栏新增 **极速（`⌘4`）** 紫色模式卡、右下角闪电角标及可选 `30m`/`1h`/`2h` 定时自动恢复回自动模式。
+
+### 修复与优化
+- **支持工作区相对路径可执行文件解析**：`runner.resolveExecutable` 现将带路径分隔符的相对可执行路径（如 `.venv/bin/python`、`./scripts/run.sh`）按 `cwd` 解析（而非守护进程自身工作目录），并补充回归单测 `TestRunBinaryResolvesRelativePathAgainstCWD`。
+
+### 文档
+- **完善 MCP 客户端接入与运行模式文档**：补充中英文 `README` 的前置检查、Gemini for Mac 原生本地 MCP 4 步配置与排查指南、四档运行模式对比表，并同步更新 `DESIGN.md`、`docs/DESIGN.en.md`、`SECURITY.md` 与 `docs/SECURITY.en.md`。
+
 ## [0.6.1] - 2026-12-14
 
 ### 修复与优化

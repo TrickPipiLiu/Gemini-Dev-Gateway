@@ -63,6 +63,18 @@ enum MenuBarIconRenderer {
                 ctx.setLineWidth(1.1)
                 ctx.addArc(center: CGPoint(x: 14.8, y: 4.6), radius: 1.3, startAngle: 0, endAngle: .pi, clockwise: false)
                 ctx.strokePath()
+            } else if mode == .turbo {
+                // Bottom-right crisp mini lightning bolt badge
+                let bolt = CGMutablePath()
+                bolt.move(to: CGPoint(x: 15.6, y: 7.4))
+                bolt.addLine(to: CGPoint(x: 12.8, y: 3.9))
+                bolt.addLine(to: CGPoint(x: 14.6, y: 3.9))
+                bolt.addLine(to: CGPoint(x: 13.7, y: 1.1))
+                bolt.addLine(to: CGPoint(x: 16.9, y: 4.7))
+                bolt.addLine(to: CGPoint(x: 15.0, y: 4.7))
+                bolt.closeSubpath()
+                ctx.addPath(bolt)
+                ctx.fillPath()
             }
             return true
         }

@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +120,107 @@ func (e *Evaluator) EvaluateExec(bin string, args []string, cwd string) EvalResu
 	}
 
 	bin = strings.TrimSpace(bin)
+	if p.Mode == config.ModeTurbo {
+		if bin == "" || strings.Contains(bin, "\\") {
+			return EvalResult{
+				Decision:  DecisionDeny,
+				RiskLevel: "HIGH",
+				RuleID:    "exec.invalid_binary",
+				Reason:    fmt.Sprintf("invalid binary %q", bin),
+			}
+		}
+		if strings.Contains(bin, "/") {
+			if denied, pat := pg.IsHardDenied(bin, canonCWD); denied {
+				return EvalResult{
+					Decision:  DecisionDeny,
+					RiskLevel: "CRITICAL",
+					RuleID:    "security.hard_deny_path",
+					Reason:    fmt.Sprintf("binary %q hits hard_deny_paths (%s)", bin, pat),
+				}
+			}
+			if !filepath.IsAbs(bin) {
+				if _, err := pg.ValidateWorkspacePath(bin, canonCWD); err != nil {
+					return EvalResult{
+						Decision:  DecisionDeny,
+						RiskLevel: "HIGH",
+						RuleID:    "workspace.binary_boundary",
+						Reason:    fmt.Sprintf("relative binary %q escapes configured workspaces: %v", bin, err),
+					}
+				}
+			}
+		}
+		if err := security.CheckHardDenyCommand(bin, args, canonCWD, pg); err != nil {
+			return EvalResult{
+				Decision:  DecisionDeny,
+				RiskLevel: "CRITICAL",
+				RuleID:    "security.hard_deny_cmd",
+				Reason:    err.Error(),
+			}
+		}
+		eff := security.UnwrapCommandArgs(bin, args)
+		if len(eff) > 0 {
+			effBase := filepath.Base(eff[0])
+			if effBase == "git" {
+				if flagged := matchDenyFlag(eff[1:], p.Git.DenyFlags); flagged != "" {
+					return EvalResult{
+						Decision:  DecisionDeny,
+						RiskLevel: "CRITICAL",
+						RuleID:    "git.denied_flag",
+						Reason:    fmt.Sprintf("git flag %q is hard-denied to prevent config/command injection", flagged),
+					}
+				}
+				sub := security.ExtractGitSubcommand(eff[1:])
+				if sub != "" && slices.Contains(p.Git.Escalate, sub) {
+					return EvalResult{
+						Decision:        DecisionEscalate,
+						RiskLevel:       "HIGH",
+						RuleID:          "git.remote_or_rewrite",
+						Reason:          fmt.Sprintf("git %s requires human approval via elevated_git_remote", sub),
+						RecommendedTool: "elevated_git_remote",
+						AllowedHint:     slices.Clone(p.Git.AutoAllow),
+						CanonicalCWD:    canonCWD,
+					}
+				}
+			} else if effBase == "sh" || effBase == "bash" || effBase == "zsh" || effBase == "dash" || effBase == "ksh" {
+				for i := 1; i < len(eff); i++ {
+					a := eff[i]
+					if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+						break
+					}
+					if a == "-c" || (!strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c")) {
+						if i+1 < len(eff) {
+							if dec, ruleID, reason := security.InspectShellGitCalls(eff[i+1], p.Git.Escalate, p.Git.DenyFlags); dec != "" {
+								if dec == "HARD_DENY" {
+									return EvalResult{
+										Decision:  DecisionDeny,
+										RiskLevel: "CRITICAL",
+										RuleID:    ruleID,
+										Reason:    reason,
+									}
+								}
+								return EvalResult{
+									Decision:        DecisionEscalate,
+									RiskLevel:       "HIGH",
+									RuleID:          ruleID,
+									Reason:          reason,
+									RecommendedTool: "elevated_git_remote",
+									AllowedHint:     slices.Clone(p.Git.AutoAllow),
+									CanonicalCWD:    canonCWD,
+								}
+							}
+						}
+						break
+					}
+				}
+			}
+		}
+		return EvalResult{
+			Decision:     DecisionAllow,
+			RuleID:       "exec.turbo_allow." + filepath.Base(bin),
+			CanonicalCWD: canonCWD,
+		}
+	}
+
 	if bin == "" || strings.Contains(bin, "/") || strings.Contains(bin, "\\") {
 		return EvalResult{
 			Decision:        DecisionEscalate,

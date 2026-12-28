@@ -369,19 +369,20 @@ struct PopoverView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if store.connected && store.mode == .reviewAll {
+            if store.connected && (store.mode == .reviewAll || store.mode == .turbo) {
+                let presets = store.mode == .turbo ? [30, 60, 120] : [15, 30, 60]
                 HStack(spacing: 5) {
-                    if let target = store.reviewAutoRestoreAt {
+                    if let target = store.modeAutoRestoreAt, store.modeAutoRestoreSource == store.mode {
                         let remaining = max(0, Int(target.timeIntervalSinceNow))
                         Image(systemName: "timer")
                             .font(.caption2)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(tint)
                         Text(l10n.autoRestoreCountdown(remaining))
                             .font(.caption2)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(tint)
                         Spacer()
                         Button(l10n.cancelTimer) {
-                            store.cancelReviewAutoRestore()
+                            store.cancelModeAutoRestore()
                         }
                         .buttonStyle(.link)
                         .font(.caption2)
@@ -389,9 +390,9 @@ struct PopoverView: View {
                         Text(l10n.autoRestorePrefix)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        ForEach([15, 30, 60], id: \.self) { mins in
-                            Button(mins == 60 ? "1h" : "\(mins)m") {
-                                store.setReviewModeWithTimer(minutes: mins)
+                        ForEach(presets, id: \.self) { mins in
+                            Button(mins >= 60 ? "\(mins / 60)h" : "\(mins)m") {
+                                store.setTimedMode(store.mode, minutes: mins)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
@@ -413,7 +414,7 @@ struct PopoverView: View {
         .animation(.easeInOut(duration: 0.18), value: store.mode)
     }
 
-    // Hidden keyboard shortcuts: ⌘1 Auto, ⌘2 Review, ⌘3 Read-Only, ⌘, Settings
+    // Hidden keyboard shortcuts: ⌘1 Auto, ⌘2 Review, ⌘3 Read-Only, ⌘4 Turbo, ⌘, Settings
     private var modeShortcutTriggers: some View {
         HStack {
             Button("") { if store.connected { store.setMode(.autoDev) } }
@@ -422,6 +423,8 @@ struct PopoverView: View {
                 .keyboardShortcut("2", modifiers: .command)
             Button("") { if store.connected { store.setMode(.readOnly) } }
                 .keyboardShortcut("3", modifiers: .command)
+            Button("") { if store.connected { store.setMode(.turbo) } }
+                .keyboardShortcut("4", modifiers: .command)
             Button("") { openSettingsWindow() }
                 .keyboardShortcut(",", modifiers: .command)
         }

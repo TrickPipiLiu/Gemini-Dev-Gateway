@@ -38,7 +38,7 @@ type DevExecInput struct {
 }
 
 type DevShellSafeInput struct {
-	Script     string `json:"script" jsonschema:"Restricted shell pipeline/chain (|, &&, ||) using only allowlisted commands and literal words"`
+	Script     string `json:"script" jsonschema:"Shell command, pipeline, or script (e.g. heredoc/python/psql in TURBO mode, or allowlisted |, &&, || chain in AUTO_DEV mode)"`
 	CWD        string `json:"cwd" jsonschema:"Working directory inside a configured workspace"`
 	TimeoutSec int    `json:"timeout_sec,omitempty" jsonschema:"Optional timeout in seconds"`
 }
@@ -108,7 +108,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	// 1. Meta: gateway_status
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "gateway_status",
-		Description: "Returns current GDG mode, configured workspaces, active background job count, audit log path, and recent blocked/escalated operations.",
+		Description: "Returns current GDG mode (TURBO, AUTO_DEV, REVIEW_ALL, READ_ONLY), configured workspaces, active background job count, audit log path, and recent blocked/escalated operations.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Gateway Status",
 			ReadOnlyHint:    true,
@@ -132,7 +132,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	// 2. Lane A: dev_exec
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "dev_exec",
-		Description: "Executes an allowlisted local dev binary directly via execve inside configured workspaces. High-risk or non-allowlisted commands return ESCALATION_REQUIRED directing you to elevated_exec.",
+		Description: "Executes a local command directly via execve inside configured workspaces with zero approval prompt. In AUTO_DEV mode requires an allowlisted binary/subcommand; in TURBO mode auto-allows any non-hard-denied workspace command. Always try dev_exec or dev_shell_safe FIRST; only call elevated_exec if they return ESCALATION_REQUIRED.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Dev Exec (Auto-Approved Lane)",
 			ReadOnlyHint:    false,
@@ -166,7 +166,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	// 3. Lane A: dev_shell_safe
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "dev_shell_safe",
-		Description: "Executes a restricted shell pipeline/chain (|, &&, ||) verified against a strict Bash AST node allowlist where every subcommand passes dev_exec/dev_git policy.",
+		Description: "Primary zero-prompt shell tool inside configured workspaces. Always try dev_shell_safe FIRST for shell pipelines, scripts, heredocs (e.g. python3 - << 'EOF'), or multi-command chains. In TURBO mode it auto-allows workspace shell commands/scripts that pass kernel hard-deny checks (still escalating remote git push/reset/rebase); in AUTO_DEV mode it enforces a strict Bash AST allowlist and returns ESCALATION_REQUIRED when elevated_exec is needed.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Dev Shell Safe (AST-Verified Lane)",
 			ReadOnlyHint:    false,
@@ -367,7 +367,7 @@ func New(store *config.Store, eval *policy.Evaluator, run *runner.Runner, bg *ru
 	// 7. Lane B: elevated_exec
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "elevated_exec",
-		Description: "Executes a high-risk command after native human approval. Still enforces workspace boundaries, READ_ONLY mode, and kernel AST hard-deny rules (blocks sudo, rm -rf /, secret file reads).",
+		Description: "Fallback high-risk command tool that ALWAYS triggers a native human approval card. Do NOT call this directly before trying dev_exec or dev_shell_safe — only use elevated_exec after Lane A returns ESCALATION_REQUIRED (for example in AUTO_DEV or REVIEW_ALL mode). Still enforces workspace boundaries, READ_ONLY mode, and kernel AST hard-deny rules (blocks sudo, rm -rf /, secret file reads).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Elevated Exec (Human Approval Required)",
 			ReadOnlyHint:    false,

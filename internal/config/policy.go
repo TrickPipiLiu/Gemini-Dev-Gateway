@@ -18,6 +18,7 @@ import (
 type Mode string
 
 const (
+	ModeTurbo     Mode = "TURBO"
 	ModeAutoDev   Mode = "AUTO_DEV"
 	ModeReviewAll Mode = "REVIEW_ALL"
 	ModeReadOnly  Mode = "READ_ONLY"
@@ -207,9 +208,9 @@ func applyDefaults(p *Policy) {
 
 func validate(p *Policy) error {
 	switch p.Mode {
-	case ModeAutoDev, ModeReviewAll, ModeReadOnly:
+	case ModeTurbo, ModeAutoDev, ModeReviewAll, ModeReadOnly:
 	default:
-		return fmt.Errorf("invalid policy mode %q (expected AUTO_DEV, REVIEW_ALL, or READ_ONLY)", p.Mode)
+		return fmt.Errorf("invalid policy mode %q (expected TURBO, AUTO_DEV, REVIEW_ALL, or READ_ONLY)", p.Mode)
 	}
 	if !strings.HasPrefix(p.Server.Listen, "127.0.0.1:") && !strings.HasPrefix(p.Server.Listen, "localhost:") {
 		return fmt.Errorf("refusing non-loopback listen address %q", p.Server.Listen)
@@ -287,9 +288,9 @@ func (s *Store) setReloadStatus(errMsg string) {
 // SetMode atomically updates the active runtime mode in memory and preserves it across hot-reloads.
 func (s *Store) SetMode(mode Mode) error {
 	switch mode {
-	case ModeAutoDev, ModeReviewAll, ModeReadOnly:
+	case ModeTurbo, ModeAutoDev, ModeReviewAll, ModeReadOnly:
 	default:
-		return fmt.Errorf("invalid mode %q (expected AUTO_DEV, REVIEW_ALL, or READ_ONLY)", mode)
+		return fmt.Errorf("invalid mode %q (expected TURBO, AUTO_DEV, REVIEW_ALL, or READ_ONLY)", mode)
 	}
 	cur := s.current.Load()
 	if cur == nil {
