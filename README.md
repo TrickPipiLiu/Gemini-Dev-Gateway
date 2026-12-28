@@ -73,32 +73,55 @@ gdg --init-config
 
 ## 接入 MCP 客户端
 
+### 前置确认（所有客户端通用）
+
+在接入任意 MCP 客户端前，请先确认以下两项已就绪：
+
+1. **网关服务已运行且二进制已同步**：启动 `/Applications/Gemini Dev Gateway.app`（或无 UI 守护进程），确认菜单栏显示在线（可在终端执行 `curl -fsS http://127.0.0.1:8770/healthz` 确认返回 `ok`），且 `~/.local/bin/gdg` 已自动同步生成。
+2. **已添加至少一个受信任工作区**：在菜单栏点击 **`+`** 选择受信任的项目目录（或编辑 `~/.config/gdg/policy.yaml` 中的 `workspaces:`）。默认空工作区处于 Fail-Closed 安全拒绝状态。
+
 ### 方式一：Gemini for Mac（推荐：原生本地 MCP 直连模式）
 
 新版 Gemini for Mac（`1.153.4+` Direct Local MCP Tools 架构）要求在界面内完成一次本地 MCP 注册，以便将 8 个工具 Schema 持久化缓存至客户端本地数据库：
 
-1. 点击菜单栏 **Gemini Dev Gateway** 引导条上的 **复制启动命令**（或设置齿轮菜单 → **复制 Gemini 本地 MCP 命令**），获取当前用户的绝对路径命令：
-   ```text
-   /Users/<你的用户名>/.local/bin/gdg proxy-stdio
-   ```
-2. 打开 **Gemini for Mac** → 左侧 **自定义 > 关联应用**（或 `⌘,` **设置 > 关联的应用**）→ 点击 **添加自定义应用** → 切换到 **本地 MCP** 标签页：
-   - **名称**：`GDG`（若同时在全局 `~/.gemini/config/mcp_config.json` 中保留了 `gdg` 条目供其他客户端使用，请在此命名为 `GDG-Mac` 以免内部 ID 冲突被空缓存覆盖）
+1. **获取启动命令**：
+   - **推荐（带客户端审计来源标记）**：点击菜单栏 **Gemini Dev Gateway** → 右下角设置齿轮 → **打开设置窗口…（`⌘,`）** → **客户端接入** → 在 **Gemini for Mac** 卡片点击 **复制启动命令**，获得：
+     ```text
+     /Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac
+     ```
+   - **快捷方式**：也可直接点击菜单栏引导条的 **复制启动命令**（或设置齿轮菜单 → **复制 Gemini 本地 MCP 命令**），获得 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio`（同样可用，审计来源默认为 `stdio`）。
+   - > **路径要求**：必须填写 `/Users/<你的用户名>/.local/bin/gdg` 完整绝对路径——**不要使用 `~` 缩写**，也**不要指向含空格的 `/Applications/Gemini Dev Gateway.app/...`**。`~/.local` 位于 Gemini for Mac 默认 Seatbelt 沙盒白名单内。
+2. **在 Gemini for Mac 中添加「本地 MCP」**：
+   打开 **Gemini for Mac** → 左侧边栏 **自定义 > 关联应用**（或按 `⌘,` 打开 **设置 > 关联的应用**）→ 点击 **添加自定义应用** → 切换到 **本地 MCP** 标签页，按如下填写：
+   - **名称**：`GDG`（若本机同时在全局 `~/.gemini/config/mcp_config.json` 中保留了 `gdg` 条目供 Antigravity / Gemini CLI 使用，请在此改名为 **`GDG-Mac`**，避免内部 ID 冲突导致工具缓存被覆盖）
    - **说明**：`Gemini Dev Gateway 本地研发策略网关`
-   - **命令**：粘贴上述 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio`
-   - **沙盒设置**：保持默认即可（`~/.local` 与回环网络均在默认白名单内，无需开启完整磁盘权限）
-3. 点击 **继续** → 确认列出 **8 个可用函数** 后点击 **关联**。
-4. **新建一个对话**，开启 **任务模式** 或在输入框输入 **`@GDG`**（或 `@GDG-Mac`）即可调用。
+   - **命令**：粘贴步骤 1 复制的绝对路径命令（例如 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac`）
+   - **沙盒设置**：保持默认即可（`~/.local` 与回环网络 `127.0.0.1` 均在默认白名单内，无需开启完整磁盘权限）
+   - *（可选：开启 Token 鉴权时）* 若为守护进程设置了 `GDG_AUTH_TOKEN` 环境变量，命令需追加 `--auth-token-env GDG_AUTH_TOKEN` 并在客户端提供同名环境变量。
+3. **校验 8 个可用函数并完成关联**：
+   点击 **继续**，确认界面正确列出全部 **8 个可用函数**后点击 **关联**：
+   - 常规通道（零弹窗）：`gateway_status`、`dev_exec`、`dev_shell_safe`、`dev_git`、`dev_fs_edit`、`dev_bg`
+   - 高危通道（原生审批卡）：`elevated_exec`、`elevated_git_remote`
+4. **新建对话并验证**：
+   在 Gemini for Mac 中**新建一个对话**（旧对话不会自动加载刚关联的工具），开启 **任务模式** 或在输入框输入 **`@GDG`**（若上面改名则输入 **`@GDG-Mac`**），发送：
+   ```text
+   @GDG 查看当前网关状态
+   ```
+   若返回当前模式与工作区列表，且菜单栏 **Gemini Dev Gateway → 最近活动** 出现 `gateway_status` 记录（带 `gemini-mac` 来源标签），即表示接入完成。
 
-### 方式二：标准 stdio MCP 客户端（Antigravity / Claude Desktop / Cursor / Gemini CLI）
+### 方式二：标准 stdio MCP 客户端（Cursor / Claude Desktop / Antigravity / Gemini CLI）
 
 通过 `gdg proxy-stdio` 子命令桥接至常驻的 `127.0.0.1:8770/mcp` 守护进程，复用同一套策略引擎、后台任务托管与菜单栏实时审计流/Kill Switch：
+
+- **图形化一键接入（推荐）**：点击菜单栏设置齿轮 → **打开设置窗口…（`⌘,`）** → **客户端接入**，自动探测本机已安装客户端，点击 **预览并写入** 即可查看完整 JSON Diff、自动备份原文件为 `.bak` 并原子写入配置（自带 `--client <tag>` 审计来源标签）。
+- **手动配置 JSON**：也可将以下配置合并进对应客户端的 MCP 配置文件（`--client` 可按客户端替换为 `cursor`、`claude-desktop` 或 `antigravity`）：
 
 ```json
 {
   "mcpServers": {
     "gdg": {
       "command": "/Users/<你的用户名>/.local/bin/gdg",
-      "args": ["proxy-stdio"]
+      "args": ["proxy-stdio", "--client", "antigravity"]
     }
   }
 }
@@ -106,7 +129,14 @@ gdg --init-config
 
 > **多客户端共存提示**：Gemini for Mac 也会读取 `~/.gemini/config/mcp_config.json` 并在启动时覆盖同名内部 ID 的工具缓存。若本机同时使用 Gemini for Mac 与 Antigravity，建议在 Gemini for Mac 界面注册时命名为 `GDG-Mac`，或将 Antigravity 的 `mcp_config.json` 封装至独立插件目录 `~/.gemini/config/plugins/gdg/mcp_config.json`。
 
-若启用了 Bearer Token 鉴权，可附加参数 `["proxy-stdio", "--auth-token-env", "GDG_AUTH_TOKEN"]`。
+若启用了 Bearer Token 鉴权，可附加参数 `["proxy-stdio", "--client", "antigravity", "--auth-token-env", "GDG_AUTH_TOKEN"]`。
+
+### 常见问题排查
+
+- **点击「继续」失败或未列出 8 个函数**：确认 `Gemini Dev Gateway.app` 正在运行（`curl -fsS http://127.0.0.1:8770/healthz` 应返回 `ok`），且命令使用的是 `/Users/<你的用户名>/.local/bin/gdg` 完整绝对路径（非 `~` 且不含空格）。
+- **关联后找不到 `@GDG` 或工具列表为空**：请**新建一个对话**；若同时在 `~/.gemini/config/mcp_config.json` 中配置了同名 `gdg`，请在 Gemini for Mac 中改名为 `GDG-Mac` 并在 **关联应用** 中删除重复项。
+- **调用工具后提示工作区被拒绝**：在菜单栏点击 **`+`** 添加受信任的项目目录，并确认目标路径位于已授权工作区内。
+- **升级或重装 GDG 后连接异常**：重新打开菜单栏应用会自动同步 `~/.local/bin/gdg` 并收敛守护进程；若工具定义有变更，在 Gemini for Mac 的 **关联应用** 中重新关联即可刷新本地缓存。
 
 ## 安全模型与信任边界
 
