@@ -22,7 +22,7 @@ struct GDGMenuBarApp: App {
 
         MenuBarExtra {
             PopoverView(store: store, langRaw: $langRaw)
-                .frame(width: 392)
+                .frame(width: PopoverLayoutMetrics.popoverWidth)
         } label: {
             Image(nsImage: MenuBarIconRenderer.icon(connected: store.connected, mode: store.mode))
                 .accessibilityLabel(l10n.accessibilityStatus(connected: store.connected, mode: store.mode))

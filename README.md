@@ -19,7 +19,7 @@
 - **原生 macOS 菜单栏应用（`Gemini Dev Gateway.app`）**：
   - 自包含 `.app` 应用包（内置 `GDGMenuBar`、`gdg` 守护进程、矢量 `AppIcon.icns` 与 `policy.example.yaml`），通过标准拖拽式 `.dmg` 镜像分发。
   - 零终端首次启动自动引导、原生 `SMAppService` 开机自启、SHA-256 守护进程自动升级收敛，以及带状态角标的 18pt CoreGraphics 矢量单色菜单栏模板图标。
-  - 零 YAML 图形化工作区管理（`+` 原生目录选择器、Finder 定位、悬停移除，底层保留注释原子写回 `policy.yaml`）、四档语义氛围模式卡（**自动** `⌘1` / **全审** `⌘2` / **只读** `⌘3` / **极速 `TURBO`** `⌘4`——极速模式允许工作区内任意脚本与 Python heredoc 零弹窗放行，同时仍强制内核硬拒绝与 Git 远端审批，并支持可选定时恢复自动模式）、支持 **全部 / 拦截** 筛选的手风琴审计流、后台任务实时日志抽屉、只读 Gemini MCP 配置检测引导条、**中文 / EN** 双语切换、两步防误触 Kill Switch 与一键脱敏诊断报告。
+  - 零 YAML 图形化工作区管理（`+` 原生目录选择器、Finder 定位、悬停移除，底层保留注释原子写回 `policy.yaml`）、紧凑自适应高度弹窗（顶边锚定随内容伸缩，消除上下留白）、四档语义氛围模式卡（**自动** `⌘1` / **全审** `⌘2` / **只读** `⌘3` / **极速 `TURBO`** `⌘4`——极速模式允许工作区内任意脚本与 Python heredoc 零弹窗放行，同时仍强制内核硬拒绝与 Git 远端审批，并支持可选定时恢复自动模式）、支持 **全部 / 拦截** 筛选的手风琴审计流、后台任务实时日志抽屉、只读 Gemini MCP 配置检测引导条、**中文 / EN** 双语切换、两步防误触 Kill Switch 与一键脱敏诊断报告。
 
 ## macOS 安装方式
 
@@ -56,7 +56,7 @@ make install
 正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
 
 ```bash
-GDG_VERSION=0.7.0 GDG_BUILD=3 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.7.1 GDG_BUILD=4 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### 方式四：无 UI 纯 CLI LaunchAgent 模式

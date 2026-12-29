@@ -393,9 +393,10 @@ Gemini-Dev-Gateway/
             │   ├── MenuBarIconRenderer.swift
             │   ├── UnixSocketClient.swift
             │   ├── L10n.swift
-            │   └── Views/              # Popover / Workspaces / Profiles / AuditSearch / Clients / Settings 拆分视图
+            │   └── Views/              # Popover / PopoverWindowSizer / Workspaces / Profiles / AuditSearch / Clients / Settings 拆分视图
             └── GDGMenuBarCore/
                 ├── ClientConfigDetector.swift  # 四类 MCP 客户端安装/配置探测、Diff 预览与备份写入
+                ├── PopoverLayoutMetrics.swift  # Popover 滚动区夹紧高度、屏幕上限与顶边锚定 frame 纯计算模块
                 └── Updater/            # AppUpdateChecker / Downloader / Security / Models（原生自动更新引擎）
 ```
 

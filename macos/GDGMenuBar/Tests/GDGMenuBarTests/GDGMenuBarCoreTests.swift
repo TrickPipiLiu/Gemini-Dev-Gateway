@@ -194,4 +194,74 @@ final class GDGMenuBarCoreTests: XCTestCase {
         ]
         XCTAssertFalse(ClientConfigDetector.hasGeminiAntigravityConflict(statuses: onlyGemini))
     }
+
+    // MARK: - PopoverLayoutMetrics Tests
+
+    func testClampedScrollHeightAdaptsToContentAndBounds() {
+        XCTAssertEqual(
+            PopoverLayoutMetrics.clampedScrollHeight(contentHeight: 42.2, maxHeight: 220, minHeight: 28),
+            43
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.clampedScrollHeight(contentHeight: 540, maxHeight: 220, minHeight: 28),
+            220
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.clampedScrollHeight(contentHeight: 0, maxHeight: 220, minHeight: 28),
+            28
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.clampedScrollHeight(contentHeight: -10, maxHeight: 220, minHeight: 28),
+            28
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.clampedScrollHeight(contentHeight: .nan, maxHeight: 220, minHeight: 28),
+            28
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.clampedScrollHeight(contentHeight: .infinity, maxHeight: 220, minHeight: 28),
+            28
+        )
+    }
+
+    func testTargetWindowHeightRejectsInvalidAndClampsToScreen() {
+        XCTAssertNil(PopoverLayoutMetrics.targetWindowHeight(contentHeight: 0, screenVisibleHeight: 900))
+        XCTAssertNil(PopoverLayoutMetrics.targetWindowHeight(contentHeight: 1, screenVisibleHeight: 900))
+        XCTAssertNil(PopoverLayoutMetrics.targetWindowHeight(contentHeight: .nan, screenVisibleHeight: 900))
+
+        XCTAssertEqual(
+            PopoverLayoutMetrics.targetWindowHeight(contentHeight: 542.3, screenVisibleHeight: 900),
+            543
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.targetWindowHeight(contentHeight: 1100, screenVisibleHeight: 900),
+            852
+        )
+        XCTAssertEqual(
+            PopoverLayoutMetrics.targetWindowHeight(contentHeight: 950, screenVisibleHeight: nil),
+            PopoverLayoutMetrics.defaultMaxWindowHeight
+        )
+    }
+
+    func testTopAnchoredFramePreservesTopEdgeAndRespectsVisibleBottom() {
+        let current = CGRect(x: 800, y: 300, width: 392, height: 600)
+        let visible = CGRect(x: 0, y: 40, width: 1440, height: 860)
+
+        let shrunk = PopoverLayoutMetrics.topAnchoredFrame(
+            currentFrame: current,
+            targetSize: CGSize(width: 392, height: 450),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(shrunk.maxY, 900)
+        XCTAssertEqual(shrunk.origin.y, 450)
+        XCTAssertEqual(shrunk.height, 450)
+
+        let grown = PopoverLayoutMetrics.topAnchoredFrame(
+            currentFrame: current,
+            targetSize: CGSize(width: 392, height: 880),
+            visibleFrame: visible
+        )
+        XCTAssertEqual(grown.origin.y, 48)
+        XCTAssertEqual(grown.height, 880)
+    }
 }

@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-29
+
+### 修复与优化
+- **修复 macOS 菜单栏 Popover 窗口高度自适应与留白问题**：新增 `GDGMenuBarCore/PopoverLayoutMetrics.swift` 与 `GDGMenuBar/Views/PopoverWindowSizer.swift`，实时将 SwiftUI 内容高度同步至底层 `MenuBarExtra` 窗口并固定顶边锚点（`maxY`）向下伸缩；将「最近活动」（`28–220pt`）与「后台任务日志抽屉」（`28–120pt`）改为自适应夹紧高度，补齐多行文本垂直布局约束，并补充 3 组窗口与滚动高度边界单测。
+
 ## [0.7.0] - 2026-12-28
 
 ### 新增

@@ -9,6 +9,36 @@ private enum ActivityFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct PopoverContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
+private struct ActivityListHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
+private struct LogContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
 struct PopoverView: View {
     @ObservedObject var store: GatewayStore
     @ObservedObject private var updater = AppUpdateChecker.shared
@@ -24,6 +54,9 @@ struct PopoverView: View {
     @State private var activityFilter: ActivityFilter = .all
     @State private var expandedEventID: String?
     @State private var expandedJobID: String?
+    @State private var measuredContentHeight: CGFloat = 0
+    @State private var activityContentHeight: CGFloat = 0
+    @State private var expandedJobLogHeight: CGFloat = 0
 
     private var lang: AppLanguage {
         AppLanguage(rawValue: langRaw) ?? .defaultLanguage
@@ -81,6 +114,25 @@ struct PopoverView: View {
             footerSection
         }
         .padding(14)
+        .frame(width: PopoverLayoutMetrics.popoverWidth, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .preference(key: PopoverContentHeightKey.self, value: geo.size.height)
+            }
+        )
+        .onPreferenceChange(PopoverContentHeightKey.self) { newHeight in
+            if newHeight.isFinite, newHeight > 1, abs(measuredContentHeight - newHeight) > 0.5 {
+                measuredContentHeight = newHeight
+            }
+        }
+        .background(
+            PopoverWindowSizer(
+                width: PopoverLayoutMetrics.popoverWidth,
+                contentHeight: measuredContentHeight
+            )
+        )
         .background(modeShortcutTriggers)
         .onAppear {
             store.setPopoverOpen(true)
@@ -225,6 +277,7 @@ struct PopoverView: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 2)
             }
@@ -324,6 +377,7 @@ struct PopoverView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             Button {
@@ -411,7 +465,6 @@ struct PopoverView: View {
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(store.connected ? tint.opacity(0.28) : Color.primary.opacity(0.08), lineWidth: 1)
         )
-        .animation(.easeInOut(duration: 0.18), value: store.mode)
     }
 
     // Hidden keyboard shortcuts: ⌘1 Auto, ⌘2 Review, ⌘3 Read-Only, ⌘4 Turbo, ⌘, Settings
@@ -566,6 +619,7 @@ struct PopoverView: View {
                             }
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     if store.connected {
                         Button {
                             pickAndAddWorkspaces()
@@ -611,6 +665,7 @@ struct PopoverView: View {
                         .font(.caption2)
                         .foregroundStyle(.red)
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button {
                         store.workspaceError = nil
@@ -697,9 +752,27 @@ struct PopoverView: View {
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(logText.isEmpty ? .tertiary : .primary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
+                                    .background(
+                                        GeometryReader { geo in
+                                            Color.clear
+                                                .preference(key: LogContentHeightKey.self, value: geo.size.height)
+                                        }
+                                    )
                             }
-                            .frame(height: 120)
+                            .frame(
+                                height: PopoverLayoutMetrics.clampedScrollHeight(
+                                    contentHeight: expandedJobLogHeight,
+                                    maxHeight: PopoverLayoutMetrics.maxLogScrollHeight,
+                                    minHeight: PopoverLayoutMetrics.minLogScrollHeight
+                                )
+                            )
+                            .onPreferenceChange(LogContentHeightKey.self) { newHeight in
+                                if newHeight.isFinite, newHeight > 0, abs(expandedJobLogHeight - newHeight) > 0.5 {
+                                    expandedJobLogHeight = newHeight
+                                }
+                            }
 
                             HStack(spacing: 8) {
                                 if let previewURL = store.bgPreviewURLsByID[job.job_id] {
@@ -830,9 +903,26 @@ struct PopoverView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .preference(key: ActivityListHeightKey.self, value: geo.size.height)
+                            }
+                        )
                     }
-                    .frame(height: 220)
+                    .frame(
+                        height: PopoverLayoutMetrics.clampedScrollHeight(
+                            contentHeight: activityContentHeight,
+                            maxHeight: PopoverLayoutMetrics.maxActivityScrollHeight,
+                            minHeight: PopoverLayoutMetrics.minActivityScrollHeight
+                        )
+                    )
                     .clipped()
+                    .onPreferenceChange(ActivityListHeightKey.self) { newHeight in
+                        if newHeight.isFinite, newHeight > 0, abs(activityContentHeight - newHeight) > 0.5 {
+                            activityContentHeight = newHeight
+                        }
+                    }
                 }
             }
         }
