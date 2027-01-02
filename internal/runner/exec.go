@@ -452,15 +452,69 @@ func isExecutableInPATH(bin string, env []string) bool {
 // that cannot be located as executables in the synthesized child PATH (extra_paths + PATH).
 // It never exposes host directory paths or environment variables.
 func FindMissingAllowlistedBins(p *config.Policy) []string {
-	if p == nil || len(p.Binaries.AutoAllow) == 0 {
+	return FindMissingBins(p, nil)
+}
+
+// FindMissingBins returns sorted bare binary names across policy.Binaries.AutoAllow and extraBins
+// that cannot be located as executables in the synthesized child PATH (extra_paths + PATH).
+// It never exposes host directory paths or environment variables.
+func FindMissingBins(p *config.Policy, extraBins []string) []string {
+	if p == nil {
 		return nil
 	}
-	env := buildEnv(p)
-	var missing []string
+	seen := make(map[string]struct{}, len(p.Binaries.AutoAllow)+len(extraBins))
 	for bin := range p.Binaries.AutoAllow {
 		if strings.ContainsRune(bin, os.PathSeparator) || strings.TrimSpace(bin) == "" {
 			continue
 		}
+		seen[bin] = struct{}{}
+	}
+	for _, bin := range extraBins {
+		bin = strings.TrimSpace(bin)
+		if strings.ContainsRune(bin, os.PathSeparator) || bin == "" {
+			continue
+		}
+		seen[bin] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	env := buildEnv(p)
+	var missing []string
+	for bin := range seen {
+		if !isExecutableInPATH(bin, env) {
+			missing = append(missing, bin)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+// FindMissingBinsForCandidates returns sorted bare binary names from candidates that cannot be
+// located in the synthesized PATH built from policy.ExtraPaths + additionalExtraPaths + PATH.
+// Used by the GUI control plane to preview disabled Stack Profiles without relaxing active policy checks.
+func FindMissingBinsForCandidates(p *config.Policy, candidates []string, additionalExtraPaths []string) []string {
+	if p == nil || len(candidates) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	for _, bin := range candidates {
+		bin = strings.TrimSpace(bin)
+		if strings.ContainsRune(bin, os.PathSeparator) || bin == "" {
+			continue
+		}
+		seen[bin] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	probe := *p
+	if len(additionalExtraPaths) > 0 {
+		probe.ExtraPaths = append(slices.Clone(p.ExtraPaths), additionalExtraPaths...)
+	}
+	env := buildEnv(&probe)
+	var missing []string
+	for bin := range seen {
 		if !isExecutableInPATH(bin, env) {
 			missing = append(missing, bin)
 		}

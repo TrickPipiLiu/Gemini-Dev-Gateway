@@ -6,8 +6,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.8.x` | Yes |
-| `< 0.8.0` | No (please upgrade to the latest release) |
+| `0.9.x` | Yes |
+| `< 0.9.0` | No (please upgrade to the latest release) |
 
 ## Security Model & Trust Boundary
 
@@ -16,7 +16,7 @@ Gemini Dev Gateway (GDG) is a local application-layer MCP policy gateway for mac
 - **In Scope**:
   - Policy bypasses in `internal/policy` or `internal/security` (e.g., escaping `workspaces`, bypassing `workspace_paths_only`, bypassing `hard_deny_paths`, AST allowlist/hard-deny bypasses, `dev_bg(start, script)` mode/AST checks, `TURBO` mode `CheckHardDenyCommand`/`CheckHardDenyScript` or `InspectShellGitCalls` remote Git guard bypasses, or symlink escapes in `dev_fs_edit` including `batch_read` / `batch_patch`).
   - Local HTTP/CSRF/Origin/Host/Bearer authentication bypasses on `127.0.0.1:8770/mcp`.
-  - Exposure of local control-plane mutations (`/v1/workspaces`, `/v1/mode`, `/v1/kill-all`, `/v1/bg/logs`) outside the `0600` UDS.
+  - Exposure of local control-plane mutations (`/v1/workspaces`, `/v1/profiles`, `/v1/limits`, `/v1/mode`, `/v1/kill-all`, `/v1/bg/logs`) outside the `0600` UDS.
   - Secret redaction leaks in tool output, `BGJobInfo` summaries, `0600` spill logs, or `~/.local/state/gdg/audit.jsonl`.
 - **Out of Scope**:
   - Supply-chain attacks triggered by malicious build scripts, third-party package hooks, or untrusted repository `.git/hooks` inside a workspace explicitly trusted by the user (e.g., `go test`, `npm`/`pnpm` scripts, `swift test`, `git commit` hooks). Only add trusted project directories under `workspaces`.

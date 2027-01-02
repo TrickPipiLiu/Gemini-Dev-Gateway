@@ -6,8 +6,8 @@
 
 | 版本 | 是否支持安全更新 |
 | :--- | :--- |
-| `0.8.x` | 是 |
-| `< 0.8.0` | 否（请升级至最新版本） |
+| `0.9.x` | 是 |
+| `< 0.9.0` | 否（请升级至最新版本） |
 
 ## 安全模型与信任边界
 
@@ -16,7 +16,7 @@ Gemini Dev Gateway (GDG) 是面向 macOS 的本地应用层 MCP 策略网关（`
 - **防护范围内（In Scope）**：
   - `internal/policy` 或 `internal/security` 中的策略绕过（如逃逸 `workspaces`、绕过 `workspace_paths_only`、`hard_deny_paths`、AST 白名单/硬拒绝规则、`dev_bg(start, script)` 模式与 AST 校验、`TURBO` 模式的 `CheckHardDenyCommand`/`CheckHardDenyScript` 与 `InspectShellGitCalls` Git 远端审批守护，或 `dev_fs_edit`（含 `batch_read` / `batch_patch`）中的符号链接逃逸）。
   - `127.0.0.1:8770/mcp` 上的本地 HTTP/CSRF/Origin/Host/Bearer 鉴权绕过。
-  - 本地控制面变更端点（`/v1/workspaces`、`/v1/mode`、`/v1/kill-all`、`/v1/bg/logs`）泄露到 `0600` UDS 之外。
+  - 本地控制面变更端点（`/v1/workspaces`、`/v1/profiles`、`/v1/limits`、`/v1/mode`、`/v1/kill-all`、`/v1/bg/logs`）泄露到 `0600` UDS 之外。
   - 工具输出、`BGJobInfo` 任务摘要、`0600 spill_log` 或 `~/.local/state/gdg/audit.jsonl` 中的密钥脱敏遗漏。
 - **防护范围外（Out of Scope）**：
   - 用户显式信任的工作区内，由构建脚本、第三方依赖包钩子或恶意 Git 仓库 `.git/hooks` 主动发起的供应链攻击（如 `go test`、`npm`/`pnpm` 脚本、`swift test`、`git commit` 钩子）。请仅将受信任的项目目录加入 `workspaces`。

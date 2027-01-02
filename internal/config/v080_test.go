@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestV080LimitsDefaultsAndExplicitZeroOverride(t *testing.T) {
 	// 1. Legacy YAML without sync_wait_sec / client_sync_wait_sec / max_detached_tasks.
@@ -90,5 +95,82 @@ func TestV080LimitsValidationRejectsInvalidValues(t *testing.T) {
 				t.Fatalf("expected Parse to reject %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestStoreUpdateTaskLimitsPreservesCommentsAndValidatesBounds(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "policy.yaml")
+	initial := `# Top-level user comment
+version: 1
+mode: AUTO_DEV
+workspaces:
+  - ~/Projects
+limits:
+  # Keep my limits comment
+  max_timeout_sec: 120
+  client_sync_wait_sec:
+    cursor: 12
+    gemini-mac: 15
+  max_detached_tasks: 8
+`
+	if err := os.WriteFile(policyPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(policyPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Valid update: disable gemini-mac auto-detach (0) and raise pool to 12.
+	updated, err := store.UpdateTaskLimits(0, 12)
+	if err != nil {
+		t.Fatalf("UpdateTaskLimits(0, 12): %v", err)
+	}
+	if updated.EffectiveSyncWaitSec("gemini-mac") != 0 || updated.EffectiveSyncWaitSec("cursor") != 12 || updated.MaxDetachedTasks != 12 {
+		t.Fatalf("unexpected updated limits: %+v", updated)
+	}
+
+	// Verify file preserves comments, sibling keys, and 0600 permissions.
+	st, err := os.Stat(policyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected 0600 perms, got %o", perm)
+	}
+	raw, err := os.ReadFile(policyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "# Top-level user comment") || !strings.Contains(text, "# Keep my limits comment") {
+		t.Fatalf("expected YAML comments preserved:\n%s", text)
+	}
+	if !strings.Contains(text, "cursor: 12") {
+		t.Fatalf("expected sibling client key preserved:\n%s", text)
+	}
+
+	// Re-parse from disk confirms persistence.
+	reloaded, err := Load(policyPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if reloaded.Limits.EffectiveSyncWaitSec("gemini-mac") != 0 || reloaded.Limits.MaxDetachedTasks != 12 {
+		t.Fatalf("reloaded limits mismatch: %+v", reloaded.Limits)
+	}
+
+	// Invalid bounds must fail closed.
+	if _, err := store.UpdateTaskLimits(-1, 8); err == nil {
+		t.Fatalf("expected negative gemini_sync_wait_sec rejected")
+	}
+	if _, err := store.UpdateTaskLimits(121, 8); err == nil {
+		t.Fatalf("expected gemini_sync_wait_sec > max_timeout_sec rejected")
+	}
+	if _, err := store.UpdateTaskLimits(15, 0); err == nil {
+		t.Fatalf("expected max_detached_tasks=0 rejected")
+	}
+	if _, err := store.UpdateTaskLimits(15, 65); err == nil {
+		t.Fatalf("expected max_detached_tasks=65 rejected")
 	}
 }

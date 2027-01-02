@@ -7,6 +7,14 @@ struct WorkspacesTabView: View {
     @ObservedObject private var updater = AppUpdateChecker.shared
     let l10n: L10n
 
+    @State private var draftGeminiSyncWait: Int = 15
+    @State private var draftMaxDetachedTasks: Int = 8
+    @State private var didSyncDrafts: Bool = false
+
+    private var hasUnsavedLimits: Bool {
+        draftGeminiSyncWait != store.geminiSyncWaitSec || draftMaxDetachedTasks != store.maxDetachedTasks
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -130,6 +138,11 @@ struct WorkspacesTabView: View {
 
                 Divider()
 
+                // v0.8.0 Soft-Wait Auto-Detach & Task Concurrency Limits (P1-1 Option A)
+                taskLimitsSection
+
+                Divider()
+
                 // Software Updates (Pure Native)
                 softwareUpdateSection
 
@@ -162,6 +175,104 @@ struct WorkspacesTabView: View {
                 }
             }
             .padding(16)
+        }
+        .onAppear {
+            if !didSyncDrafts {
+                draftGeminiSyncWait = store.geminiSyncWaitSec
+                draftMaxDetachedTasks = store.maxDetachedTasks
+                didSyncDrafts = true
+            }
+        }
+        .onChange(of: store.geminiSyncWaitSec) { newVal in
+            if !store.isMutatingLimits { draftGeminiSyncWait = newVal }
+        }
+        .onChange(of: store.maxDetachedTasks) { newVal in
+            if !store.isMutatingLimits { draftMaxDetachedTasks = newVal }
+        }
+    }
+
+    private var taskLimitsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.taskLimitsTitle)
+                        .font(.subheadline.weight(.semibold))
+                    Text(l10n.taskLimitsDesc)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button {
+                    store.updateTaskLimits(
+                        geminiSyncWaitSec: draftGeminiSyncWait,
+                        maxDetachedTasks: draftMaxDetachedTasks
+                    )
+                } label: {
+                    Text(l10n.saveLimits)
+                        .font(.caption)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!store.connected || store.isMutatingLimits || !hasUnsavedLimits)
+            }
+
+            HStack(spacing: 10) {
+                Text(l10n.geminiSyncWaitLabel)
+                    .font(.caption)
+                Spacer()
+                HStack(spacing: 4) {
+                    ForEach([0, 12, 15], id: \.self) { preset in
+                        Button(preset == 0 ? l10n.geminiSyncWaitOff : "\(preset)s") {
+                            draftGeminiSyncWait = preset
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .tint(draftGeminiSyncWait == preset ? .blue : .secondary)
+                        .disabled(!store.connected || store.isMutatingLimits)
+                    }
+                }
+                Stepper(
+                    value: $draftGeminiSyncWait,
+                    in: 0...max(30, store.maxTimeoutSec)
+                ) {
+                    Text("\(draftGeminiSyncWait)s")
+                        .font(.caption.monospacedDigit())
+                        .frame(minWidth: 34, alignment: .trailing)
+                }
+                .controlSize(.small)
+                .disabled(!store.connected || store.isMutatingLimits)
+            }
+
+            HStack(spacing: 10) {
+                Text(l10n.maxDetachedTasksLabel)
+                    .font(.caption)
+                Spacer()
+                Stepper(
+                    value: $draftMaxDetachedTasks,
+                    in: 1...64
+                ) {
+                    Text("\(draftMaxDetachedTasks)")
+                        .font(.caption.monospacedDigit())
+                        .frame(minWidth: 28, alignment: .trailing)
+                }
+                .controlSize(.small)
+                .disabled(!store.connected || store.isMutatingLimits)
+            }
+
+            if let err = store.limitsError {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            } else if store.limitsSavedNotice {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(l10n.limitsSaved)
+                        .foregroundStyle(.green)
+                }
+                .font(.caption2)
+            }
         }
     }
 
@@ -303,7 +414,7 @@ private struct FlowTagList: View {
     let tags: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        WrappingFlowLayout(spacing: 5, lineSpacing: 5) {
             ForEach(tags, id: \.self) { tag in
                 Text(tag)
                     .font(.system(size: 11, design: .monospaced))

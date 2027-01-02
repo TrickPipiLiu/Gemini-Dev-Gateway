@@ -30,15 +30,21 @@ final class NotificationManager {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
+    private var currentL10n: L10n {
+        let raw = UserDefaults.standard.string(forKey: "gdg.language") ?? AppLanguage.defaultLanguage.rawValue
+        return L10n(lang: AppLanguage(rawValue: raw) ?? .defaultLanguage)
+    }
+
     func notifyHardDeny(tool: String, command: String, reason: String) {
         guard isEnabled, canUseUserNotifications else { return }
         requestAuthorizationIfNeeded()
 
+        let l10n = currentL10n
         let content = UNMutableNotificationContent()
-        content.title = "GDG Security Block (HARD_DENY)"
+        content.title = l10n.notifyHardDenyTitle
         let summary = command.isEmpty ? tool : "\(tool): \(command)"
         content.subtitle = String(summary.prefix(80))
-        content.body = reason.isEmpty ? "Operation blocked by gateway security policy." : String(reason.prefix(160))
+        content.body = reason.isEmpty ? l10n.notifyHardDenyDefaultBody : String(reason.prefix(160))
         content.sound = .default
 
         let req = UNNotificationRequest(
@@ -53,9 +59,10 @@ final class NotificationManager {
         guard isEnabled, canUseUserNotifications else { return }
         requestAuthorizationIfNeeded()
 
+        let l10n = currentL10n
         let content = UNMutableNotificationContent()
-        content.title = "GDG Background Job Exited"
-        content.body = "\(bin) (PID \(pid)) is no longer running."
+        content.title = l10n.notifyBGExitTitle
+        content.body = l10n.notifyBGExitBody(bin, pid)
         content.sound = .default
 
         let req = UNNotificationRequest(

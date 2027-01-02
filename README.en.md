@@ -19,7 +19,7 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 - **Native macOS Menu Bar App (`Gemini Dev Gateway.app`)**:
   - Self-contained `.app` bundle (embeds `GDGMenuBar`, `gdg` daemon, custom vector `AppIcon.icns`, and `policy.example.yaml`) distributed via a standard drag-to-Applications `.dmg`.
   - Zero-terminal first-launch bootstrap, native `SMAppService` Launch at Login toggle, SHA-256 automatic daemon upgrade convergence, and custom 18pt CoreGraphics monochrome template menu bar icon with state badges.
-  - Zero-YAML workspace management (`+` native folder picker, reveal in Finder, hover remove) backed by comment-preserving atomic `policy.yaml` updates, adaptive top-anchored popover window sizing (hugs content tightly with zero dead space), 4-mode semantic ambient Mode Card (**Auto** `⌘1` / **Review** `⌘2` / **Read-Only** `⌘3` / **Turbo** `⌘4` — Turbo auto-allows workspace scripts & Python heredocs silently while still enforcing kernel hard-deny rules & remote git approval, with optional auto-restore timer), filterable (`All`/`Alerts`) Accordion activity feed, background job live tail logs drawer, read-only Gemini MCP config detection banner, bilingual **中文 / EN** switcher, two-step Kill Switch, and one-click sanitized diagnostics report.
+  - Zero-YAML workspace & task-limits management (`+` native folder picker, reveal in Finder, context-menu/hover remove, plus `v0.9.0` visual soft-wait & detached-task pool controls backed by comment-preserving atomic `policy.yaml` updates), pinned-header/footer adaptive top-anchored popover window sizing (multi-monitor screen height aware; guarantees the two-step Kill Switch never clips even under 13 concurrent jobs or compact screens), 4-mode semantic ambient Mode Card (**Auto** `⌘1` / **Review** `⌘2` / **Read-Only** `⌘3` / **Turbo** `⌘4` with `TimelineView` auto-restore timer), filterable (`All`/`Alerts`) Accordion activity feed with one-click jump to Audit Search, auto-refreshing background job live log drawer, top-right unread `HARD_DENY` menu bar alert dot, non-ephemeral online persistence error banner, missing-binary profile badges, bilingual **中文 / EN** UI & desktop notifications, and one-click sanitized diagnostics report.
 
 ## macOS Installation
 
@@ -55,7 +55,7 @@ make install
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.8.0 GDG_BUILD=5 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.9.0 GDG_BUILD=6 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### Option 4: Headless CLI-Only LaunchAgent (No Menu Bar App)

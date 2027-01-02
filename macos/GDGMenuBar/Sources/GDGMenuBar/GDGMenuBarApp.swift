@@ -24,8 +24,16 @@ struct GDGMenuBarApp: App {
             PopoverView(store: store, langRaw: $langRaw)
                 .frame(width: PopoverLayoutMetrics.popoverWidth)
         } label: {
-            Image(nsImage: MenuBarIconRenderer.icon(connected: store.connected, mode: store.mode))
-                .accessibilityLabel(l10n.accessibilityStatus(connected: store.connected, mode: store.mode))
+            Image(nsImage: MenuBarIconRenderer.icon(
+                connected: store.connected,
+                mode: store.mode,
+                hasUnreadAlerts: store.unreadAlertCount > 0
+            ))
+            .accessibilityLabel(l10n.accessibilityStatus(
+                connected: store.connected,
+                mode: store.mode,
+                unreadAlerts: store.unreadAlertCount
+            ))
         }
         .menuBarExtraStyle(.window)
 

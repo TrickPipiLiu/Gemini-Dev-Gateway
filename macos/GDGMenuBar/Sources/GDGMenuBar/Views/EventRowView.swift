@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import GDGMenuBarCore
 
 // MARK: - Workspace Pill (with Duplicate-Name Disambiguation)
 
@@ -37,6 +38,12 @@ struct WorkspacePill: View {
         .onHover { hovering in
             isHovering = hovering
         }
+        .contextMenu {
+            Button(l10n.openInFinderHelp, action: onReveal)
+            if canRemove {
+                Button(l10n.removeWorkspaceHelp, role: .destructive, action: onRemove)
+            }
+        }
     }
 
     static func disambiguatedNames(for paths: [String]) -> [String: String] {
@@ -70,6 +77,7 @@ struct EventRow: View {
     let onToggleExpand: () -> Void
     let onCopy: () -> Void
     let onOpenSpillLog: (String) -> Void
+    var onSearchInAudit: (() -> Void)? = nil
     @State private var isHovering: Bool = false
 
     var badgeColor: Color {
@@ -90,58 +98,60 @@ struct EventRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(l10n.shortDecision(event.decision))
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(badgeColor, in: RoundedRectangle(cornerRadius: 4))
+            Button(action: onToggleExpand) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(l10n.shortDecision(event.decision))
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(badgeColor, in: RoundedRectangle(cornerRadius: 4))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        if let client = event.client, !client.isEmpty {
-                            Text(client)
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            if let client = event.client, !client.isEmpty {
+                                Text(client)
+                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                            }
+                            Text("\(event.tool) \(event.fullCommand)")
+                                .font(.caption.monospaced())
+                                .lineLimit(isExpanded ? 4 : 1)
+                                .truncationMode(.tail)
+                        }
+                        if !isExpanded, let reason = event.reason, !reason.isEmpty {
+                            Text(reason)
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .lineLimit(1)
                         }
-                        Text("\(event.tool) \(event.fullCommand)")
-                            .font(.caption.monospaced())
-                            .lineLimit(isExpanded ? 4 : 1)
-                            .truncationMode(.tail)
                     }
-                    if !isExpanded, let reason = event.reason, !reason.isEmpty {
-                        Text(reason)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer()
-                if isCopied {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                } else {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        if !shortTime.isEmpty {
-                            Text(shortTime)
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        if let ms = event.duration_ms, ms > 0 {
-                            Text("\(ms)ms")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                    Spacer()
+                    if isCopied {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            if !shortTime.isEmpty {
+                                Text(shortTime)
+                                    .font(.system(size: 9, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            if let ms = event.duration_ms, ms > 0 {
+                                Text(BGJobMonitor.formatDuration(ms: ms))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                     }
                 }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onToggleExpand)
+            .buttonStyle(.plain)
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 3) {
@@ -184,6 +194,20 @@ struct EventRow: View {
                                 HStack(spacing: 3) {
                                     Image(systemName: "doc.text")
                                     Text(l10n.openSpillLog)
+                                }
+                                .font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
+                        if let onSearch = onSearchInAudit {
+                            Button {
+                                onSearch()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "magnifyingglass")
+                                    Text(l10n.searchInAudit)
                                 }
                                 .font(.caption2)
                             }

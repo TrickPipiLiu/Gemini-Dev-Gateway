@@ -51,6 +51,31 @@ struct SettingsWindowView: View {
 
             Divider()
 
+            if !store.connected {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.slash")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Text(l10n.settingsOfflineTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        store.startGateway()
+                    } label: {
+                        Text(store.isBootstrapping ? l10n.startingGateway : l10n.startGateway)
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(store.isBootstrapping)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.08))
+                Divider()
+            }
+
             Group {
                 switch selectedTab {
                 case .profiles:
@@ -66,9 +91,32 @@ struct SettingsWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 660, minHeight: 500)
+        .background(tabShortcutTriggers)
         .onAppear {
+            if let req = store.requestedSettingsTab {
+                selectedTab = req
+                store.requestedSettingsTab = nil
+            }
             store.refresh()
             store.fetchProfiles()
         }
+        .onChange(of: store.requestedSettingsTab) { req in
+            if let req {
+                selectedTab = req
+                store.requestedSettingsTab = nil
+            }
+        }
+    }
+
+    private var tabShortcutTriggers: some View {
+        HStack {
+            Button("") { selectedTab = .profiles }.keyboardShortcut("1", modifiers: .command)
+            Button("") { selectedTab = .workspaces }.keyboardShortcut("2", modifiers: .command)
+            Button("") { selectedTab = .clients }.keyboardShortcut("3", modifiers: .command)
+            Button("") { selectedTab = .audit }.keyboardShortcut("4", modifiers: .command)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
     }
 }

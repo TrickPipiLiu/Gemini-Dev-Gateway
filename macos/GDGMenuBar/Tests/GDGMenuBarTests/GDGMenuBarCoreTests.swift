@@ -311,28 +311,185 @@ final class GDGMenuBarCoreTests: XCTestCase {
     }
 
     func testBGJobKindBackwardCompatibleDecoding() throws {
-        struct WireBGJob: Decodable {
-            let job_id: String
-            let kind: String?
-            let lane: String?
-            let display_cmd: String?
-            let bin: String
-            let pid: Int
-            let running: Bool
-            let timed_out: Bool?
-        }
-
-        let legacyJSON = #"{"job_id":"bg-old","bin":"pnpm","pid":123,"running":true}"#.data(using: .utf8)!
-        let legacy = try JSONDecoder().decode(WireBGJob.self, from: legacyJSON)
+        let legacyJSON = #"{"job_id":"bg-old","bin":"pnpm","cwd":"/tmp/demo","pid":123,"running":true,"uptime_sec":12}"#.data(using: .utf8)!
+        let legacy = try JSONDecoder().decode(BGJobDTO.self, from: legacyJSON)
         XCTAssertEqual(BGJobMonitor.normalizedKind(legacy.kind), .service)
         XCTAssertEqual(BGJobMonitor.displayCommand(displayCmd: legacy.display_cmd, bin: legacy.bin), "pnpm")
         XCTAssertNil(legacy.timed_out)
 
-        let v080JSON = #"{"job_id":"task-1","kind":"task","lane":"B","display_cmd":"shell: python3 run.py","bin":"/bin/bash","pid":456,"running":true,"timed_out":false}"#.data(using: .utf8)!
-        let v080 = try JSONDecoder().decode(WireBGJob.self, from: v080JSON)
+        let v080JSON = #"{"job_id":"task-1","kind":"task","lane":"B","display_cmd":"shell: python3 run.py","bin":"/bin/bash","cwd":"/Users/test/Projects/app","pid":456,"running":true,"timed_out":false,"uptime_sec":18}"#.data(using: .utf8)!
+        let v080 = try JSONDecoder().decode(BGJobDTO.self, from: v080JSON)
         XCTAssertEqual(BGJobMonitor.normalizedKind(v080.kind), .task)
         XCTAssertEqual(v080.lane, "B")
         XCTAssertEqual(BGJobMonitor.displayCommand(displayCmd: v080.display_cmd, bin: v080.bin), "shell: python3 run.py")
         XCTAssertEqual(v080.timed_out, false)
+        XCTAssertEqual(v080.summary.jobID, "task-1")
+    }
+
+    func testSectionBudgetsProtectKillSwitchUnderHighConcurrencyAndShortScreens() {
+        // 13-inch MacBook (~840pt visible height): 13 jobs + expanded log + 2 extra banners must stay inside ceiling.
+        let mac13 = PopoverLayoutMetrics.sectionBudgets(
+            screenVisibleHeight: 840,
+            hasBGJobs: true,
+            hasExpandedLog: true,
+            extraBannerCount: 2
+        )
+        let ceiling13 = PopoverLayoutMetrics.maxWindowHeight(screenVisibleHeight: 840)
+        XCTAssertGreaterThanOrEqual(mac13.bgJobsMax, PopoverLayoutMetrics.minBGJobsScrollHeight)
+        XCTAssertGreaterThanOrEqual(mac13.activityMax, PopoverLayoutMetrics.minActivityScrollHeight)
+        XCTAssertLessThanOrEqual(390 + 36 + 2 * 52 + mac13.bgJobsMax + mac13.activityMax, ceiling13)
+        XCTAssertLessThanOrEqual(PopoverLayoutMetrics.pinnedOuterChromeHeight + mac13.middleBodyMax, ceiling13)
+
+        // Compact screen (710pt visible height) + 3 stacked banners: inner budgets stay strictly within ceiling.
+        let compact3 = PopoverLayoutMetrics.sectionBudgets(
+            screenVisibleHeight: 710,
+            hasBGJobs: true,
+            hasExpandedLog: false,
+            extraBannerCount: 3
+        )
+        let ceiling710 = PopoverLayoutMetrics.maxWindowHeight(screenVisibleHeight: 710)
+        XCTAssertGreaterThanOrEqual(compact3.bgJobsMax, PopoverLayoutMetrics.minBGJobsScrollHeight)
+        XCTAssertGreaterThanOrEqual(compact3.activityMax, PopoverLayoutMetrics.minActivityScrollHeight)
+        XCTAssertLessThanOrEqual(390 + 36 + 3 * 52 + compact3.bgJobsMax + compact3.activityMax, ceiling710)
+        XCTAssertLessThanOrEqual(PopoverLayoutMetrics.pinnedOuterChromeHeight + compact3.middleBodyMax, ceiling710)
+
+        // Ultra-compact screen (680pt visible height) + 4 banners: outer middleBodyMax still strictly protects pinned footer/Kill Switch.
+        let ultraCompact4 = PopoverLayoutMetrics.sectionBudgets(
+            screenVisibleHeight: 680,
+            hasBGJobs: true,
+            hasExpandedLog: true,
+            extraBannerCount: 4
+        )
+        let ceiling680 = PopoverLayoutMetrics.maxWindowHeight(screenVisibleHeight: 680)
+        XCTAssertGreaterThanOrEqual(ultraCompact4.bgJobsMax, PopoverLayoutMetrics.minBGJobsScrollHeight)
+        XCTAssertGreaterThanOrEqual(ultraCompact4.activityMax, PopoverLayoutMetrics.minActivityScrollHeight)
+        XCTAssertLessThanOrEqual(PopoverLayoutMetrics.pinnedOuterChromeHeight + ultraCompact4.middleBodyMax, ceiling680)
+
+        // Normal screen without BG jobs keeps full 220pt activity budget.
+        let normal = PopoverLayoutMetrics.sectionBudgets(
+            screenVisibleHeight: 930,
+            hasBGJobs: false,
+            hasExpandedLog: false,
+            extraBannerCount: 0
+        )
+        XCTAssertEqual(normal.bgJobsMax, 0)
+        XCTAssertEqual(normal.activityMax, PopoverLayoutMetrics.maxActivityScrollHeight)
+    }
+
+    func testGatewayErrorStatePreservesOnlineActionErrorAcrossRefreshes() {
+        var state = GatewayErrorState()
+
+        // Mode switch succeeds in memory but policy.yaml is read-only.
+        state.recordActionSuccess(
+            persistError: "permission denied",
+            persistPrefix: "Mode switched in memory, but persist failed"
+        )
+        XCTAssertEqual(state.actionError, "Mode switched in memory, but persist failed: permission denied")
+        XCTAssertNil(state.connectionError)
+
+        // Immediate follow-up GET /v1/status HTTP 200 refreshes MUST NOT erase online actionError.
+        state.recordRefreshSuccess()
+        state.recordRefreshSuccess()
+        XCTAssertEqual(state.actionError, "Mode switched in memory, but persist failed: permission denied")
+        XCTAssertNil(state.connectionError)
+
+        // Transient offline failure updates connectionError only and preserves actionError.
+        state.recordRefreshFailure("socket refused")
+        XCTAssertEqual(state.connectionError, "socket refused")
+        XCTAssertEqual(state.actionError, "Mode switched in memory, but persist failed: permission denied")
+
+        // Reconnect clears connectionError while keeping actionError until explicitly dismissed or superseded.
+        state.recordRefreshSuccess()
+        XCTAssertNil(state.connectionError)
+        XCTAssertEqual(state.actionError, "Mode switched in memory, but persist failed: permission denied")
+
+        state.dismissActionError()
+        XCTAssertNil(state.actionError)
+
+        // Subsequent action failure is recorded and cleared only by a clean action success.
+        state.recordActionFailure("stopJob failed")
+        state.recordRefreshSuccess()
+        XCTAssertEqual(state.actionError, "stopJob failed")
+        state.recordActionSuccess()
+        XCTAssertNil(state.actionError)
+    }
+
+    func testBGLogSelectionReconcilesExitedJobsAndRejectsStaleFetches() {
+        XCTAssertEqual(
+            BGLogSelectionState.reconcileExpandedJobID("job-1", activeJobIDs: ["job-1", "job-2"]),
+            "job-1"
+        )
+        XCTAssertNil(
+            BGLogSelectionState.reconcileExpandedJobID("job-1", activeJobIDs: ["job-2"])
+        )
+        XCTAssertNil(
+            BGLogSelectionState.reconcileExpandedJobID("job-1", activeJobIDs: [])
+        )
+
+        // Current in-flight fetch for active selected job is accepted.
+        XCTAssertTrue(
+            BGLogSelectionState.shouldApplyLogFetchResult(
+                responseSeq: 3,
+                latestSeq: 3,
+                jobID: "job-1",
+                activeLogJobID: "job-1",
+                activeJobIDs: ["job-1"]
+            )
+        )
+        // Post-exit 404 or stale response arriving after pruneCache must be dropped.
+        XCTAssertFalse(
+            BGLogSelectionState.shouldApplyLogFetchResult(
+                responseSeq: 3,
+                latestSeq: 3,
+                jobID: "job-1",
+                activeLogJobID: nil,
+                activeJobIDs: []
+            )
+        )
+        // Out-of-order response from older poll sequence must be dropped.
+        XCTAssertFalse(
+            BGLogSelectionState.shouldApplyLogFetchResult(
+                responseSeq: 2,
+                latestSeq: 3,
+                jobID: "job-1",
+                activeLogJobID: "job-1",
+                activeJobIDs: ["job-1"]
+            )
+        )
+        // Special query characters in job_id must be percent-encoded safely for Go net/url.
+        let path = BGLogSelectionState.bgLogsPath(jobID: "task+1&foo=bar#x", tail: 40)
+        XCTAssertEqual(path, "/v1/bg/logs?job_id=task%2B1%26foo%3Dbar%23x&tail=40")
+    }
+
+    func testSequencedQueryGateDropsOutOfOrderResponses() {
+        var gate = SequencedQueryGate()
+        XCTAssertFalse(gate.accepts(0))
+
+        let s1 = gate.issue()
+        XCTAssertTrue(gate.accepts(s1))
+
+        let s2 = gate.issue()
+        XCTAssertFalse(gate.accepts(s1))
+        XCTAssertTrue(gate.accepts(s2))
+
+        gate.invalidate()
+        XCTAssertFalse(gate.accepts(s2))
+    }
+
+    func testBGJobMonitorDurationFormattingAndCachePruning() {
+        XCTAssertEqual(BGJobMonitor.formatDuration(ms: 0), "0ms")
+        XCTAssertEqual(BGJobMonitor.formatDuration(ms: 450), "450ms")
+        XCTAssertEqual(BGJobMonitor.formatDuration(ms: 1000), "1.0s")
+        XCTAssertEqual(BGJobMonitor.formatDuration(ms: 24800), "24.8s")
+        XCTAssertEqual(BGJobMonitor.formatDuration(ms: 72000), "1m 12s")
+
+        XCTAssertEqual(BGJobMonitor.shortDirectoryName("/Users/test/Projects/Gemini-Dev-Gateway"), "Gemini-Dev-Gateway")
+        XCTAssertEqual(BGJobMonitor.shortDirectoryName(""), "")
+
+        let pruned = BGJobMonitor.pruneCache(
+            ["job-1": "log1", "job-2": "log2", "job-3": "log3"],
+            activeJobIDs: ["job-2"]
+        )
+        XCTAssertEqual(pruned, ["job-2": "log2"])
     }
 }

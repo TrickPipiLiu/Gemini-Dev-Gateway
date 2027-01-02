@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,8 +13,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/local/gemini-dev-gateway/internal/audit"
@@ -23,7 +26,10 @@ import (
 	"github.com/local/gemini-dev-gateway/internal/security"
 )
 
-const maxControlBodyBytes int64 = 64 << 10 // 64 KB
+const (
+	maxControlBodyBytes int64 = 64 << 10 // 64 KB
+	missingBinsCacheTTL       = 60 * time.Second
+)
 
 type StatusResponse struct {
 	Version             string             `json:"version,omitempty"`
@@ -46,6 +52,23 @@ type StatusResponse struct {
 	LastMCPRejectReason string             `json:"last_mcp_reject_reason,omitempty"`
 	LastReloadError     string             `json:"last_reload_error,omitempty"`
 	LastReloadAt        string             `json:"last_reload_at,omitempty"`
+	SyncWaitSec         int                `json:"sync_wait_sec"`
+	GeminiSyncWaitSec   int                `json:"gemini_sync_wait_sec"`
+	MaxDetachedTasks    int                `json:"max_detached_tasks"`
+	MaxTimeoutSec       int                `json:"max_timeout_sec"`
+	MissingBins         []string           `json:"missing_bins,omitempty"`
+}
+
+type LimitsMutationRequest struct {
+	GeminiSyncWaitSec int `json:"gemini_sync_wait_sec"`
+	MaxDetachedTasks  int `json:"max_detached_tasks"`
+}
+
+type LimitsResponse struct {
+	SyncWaitSec       int `json:"sync_wait_sec"`
+	GeminiSyncWaitSec int `json:"gemini_sync_wait_sec"`
+	MaxDetachedTasks  int `json:"max_detached_tasks"`
+	MaxTimeoutSec     int `json:"max_timeout_sec"`
 }
 
 type ModeRequest struct {
@@ -109,9 +132,13 @@ type Server struct {
 	eval         *policy.Evaluator
 	bg           *runner.BGManager
 	aud          *audit.Logger
-	mcpStats     *security.MCPStats
-	httpSrv      *http.Server
-	listener     net.Listener
+	mcpStats         *security.MCPStats
+	httpSrv          *http.Server
+	listener         net.Listener
+	binsCacheMu      sync.RWMutex
+	binsCacheGen     uint64
+	binsCacheAt      time.Time
+	binsCacheMissing []string
 }
 
 func NewServer(sockPath string, store *config.Store, eval *policy.Evaluator, bg *runner.BGManager, aud *audit.Logger) *Server {
@@ -133,6 +160,7 @@ func NewServer(sockPath string, store *config.Store, eval *policy.Evaluator, bg 
 	mux.HandleFunc("/v1/mode", s.handleMode)
 	mux.HandleFunc("/v1/workspaces", s.handleWorkspaces)
 	mux.HandleFunc("/v1/profiles", s.handleProfiles)
+	mux.HandleFunc("/v1/limits", s.handleLimits)
 	mux.HandleFunc("/v1/audit", s.handleAudit)
 	mux.HandleFunc("/v1/bg/stop", s.handleStopJob)
 	mux.HandleFunc("/v1/bg/logs", s.handleBGLogs)
@@ -234,8 +262,100 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		LastMCPRejectReason: snap.LastRejectReason,
 		LastReloadError:     reloadErr,
 		LastReloadAt:        lastReloadAt,
+		SyncWaitSec:         p.Limits.SyncWaitSec,
+		GeminiSyncWaitSec:   p.Limits.EffectiveSyncWaitSec("gemini-mac"),
+		MaxDetachedTasks:    p.Limits.MaxDetachedTasks,
+		MaxTimeoutSec:       p.Limits.MaxTimeoutSec,
+		MissingBins:         s.getMissingBins(),
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) getMissingBins() []string {
+	gen := s.store.Generation()
+	now := time.Now()
+	s.binsCacheMu.RLock()
+	if s.binsCacheGen == gen && !s.binsCacheAt.IsZero() && now.Sub(s.binsCacheAt) < missingBinsCacheTTL {
+		out := make([]string, len(s.binsCacheMissing))
+		copy(out, s.binsCacheMissing)
+		s.binsCacheMu.RUnlock()
+		return out
+	}
+	s.binsCacheMu.RUnlock()
+
+	s.binsCacheMu.Lock()
+	defer s.binsCacheMu.Unlock()
+	gen = s.store.Generation()
+	now = time.Now()
+	if s.binsCacheGen != gen || s.binsCacheAt.IsZero() || now.Sub(s.binsCacheAt) >= missingBinsCacheTTL {
+		p := s.store.Get()
+		missingSet := make(map[string]struct{})
+		for _, b := range runner.FindMissingAllowlistedBins(p) {
+			missingSet[b] = struct{}{}
+		}
+		for _, prof := range config.BuiltinProfiles() {
+			var disabledBins []string
+			for b := range prof.Binaries {
+				if p == nil {
+					disabledBins = append(disabledBins, b)
+					continue
+				}
+				if _, enabled := p.Binaries.AutoAllow[b]; !enabled {
+					disabledBins = append(disabledBins, b)
+				}
+			}
+			for _, b := range runner.FindMissingBinsForCandidates(p, disabledBins, prof.ExtraPaths) {
+				missingSet[b] = struct{}{}
+			}
+		}
+		missing := make([]string, 0, len(missingSet))
+		for b := range missingSet {
+			missing = append(missing, b)
+		}
+		slices.Sort(missing)
+		s.binsCacheMissing = missing
+		s.binsCacheGen = gen
+		s.binsCacheAt = now
+	}
+	out := make([]string, len(s.binsCacheMissing))
+	copy(out, s.binsCacheMissing)
+	return out
+}
+
+func (s *Server) handleLimits(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+	var req LimitsMutationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
+	updated, err := s.store.UpdateTaskLimits(req.GeminiSyncWaitSec, req.MaxDetachedTasks)
+	if err != nil {
+		if errors.Is(err, config.ErrInvalidLimits) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		} else {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	s.aud.Log(audit.Event{
+		Tool:     "control.limits",
+		Lane:     "CONTROL",
+		Command:  fmt.Sprintf("gemini-mac=%ds max_detached_tasks=%d", updated.EffectiveSyncWaitSec("gemini-mac"), updated.MaxDetachedTasks),
+		Decision: "AUTO_ALLOW",
+		RuleID:   "control.limits.update",
+	})
+	log.Printf("[control] limits updated: gemini-mac=%ds max_detached_tasks=%d", updated.EffectiveSyncWaitSec("gemini-mac"), updated.MaxDetachedTasks)
+	writeJSON(w, http.StatusOK, LimitsResponse{
+		SyncWaitSec:       updated.SyncWaitSec,
+		GeminiSyncWaitSec: updated.EffectiveSyncWaitSec("gemini-mac"),
+		MaxDetachedTasks:  updated.MaxDetachedTasks,
+		MaxTimeoutSec:     updated.MaxTimeoutSec,
+	})
 }
 
 func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {

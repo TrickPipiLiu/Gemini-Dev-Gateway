@@ -21,12 +21,12 @@ public final class AppUpdateChecker: ObservableObject {
 
     public var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
-            .nilIfEmpty ?? "0.8.0"
+            .nilIfEmpty ?? "0.9.0"
     }
 
     public var currentBuild: String {
         (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
-            .nilIfEmpty ?? "5"
+            .nilIfEmpty ?? "6"
     }
 
     public private(set) lazy var currentSigningIdentity: AppSigningIdentity = {

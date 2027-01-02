@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-02
+
+### 新增
+- **控制面任务限额读写与缺失工具预检（`POST /v1/limits` & `/v1/status` 扩展）**：`GET /v1/status` 新增透出 `sync_wait_sec`、`gemini_sync_wait_sec`、`max_detached_tasks`、`max_timeout_sec` 与 `missing_bins`（探测未启用内置 Stack Profile 时自动并入其 `ExtraPaths` 并带 `60s` 缓存 TTL，避免 `launchd` 最小 `PATH` 误报；MCP `gateway_status` 保持严格生效路径口径）；新增 `POST /v1/limits` 支持保注释、`0600` 原子写回 `policy.yaml` 并严格区分 `400`（`ErrInvalidLimits`）与 `500`（磁盘异常）；设置页「工作区」新增软等待秒数（`0/12s/15s` 快捷预设 + 步进器）与并发任务池上限配置，「工具栈预设」以橙色虚线徽章标记宿主机缺失工具。
+- **主弹窗模块化拆分与顶底固定防裁切架构**：将千行 `PopoverView.swift` 拆分为 `PopoverView`（354 行）、`PopoverBannersSectionView`、`PopoverModeAndWorkspacesView`、`PopoverActivityAndFooterView` 与 `BackgroundJobsSectionView`；采用固定顶栏 + 中部自适应 `ScrollView`（`PopoverLayoutMetrics.middleBodyMax` 严格守恒）+ 固定底部两步式 Kill Switch 与 Footer，确保并发 13 个任务与矮屏多横幅叠加时紧急刹车 100% 可见可点。
+- **后台任务实时日志与菜单栏未读告警角标**：展开日志抽屉随 2.5s 轮询自动增量刷新并显示 `cwd` 目录名与一键复制 `job_id`；`unreadAlertCount` 接线至 `MenuBarIconRenderer` 在图标右上角渲染未读 `HARD_DENY` 告警点并更新无障碍播报。
+- **设置窗口流式布局、搜索防抖与交互打磨**：新增原生 SwiftUI `WrappingFlowLayout`（双阶段宽度夹紧防超宽路径越界）；`AuditSearchTabView` 增加 250ms 防抖、序列号防乱序、加载态与深链去重；支持 `EventRow` 耗时人性化格式化与一键跳审计检索、`SettingsWindowView` `⌘1`–`⌘4` 切页与离线横幅、`PopoverWindowSizer` 多屏宿主高度回传、双语桌面通知、`@AppStorage` 持久化关闭引导条、`TimelineView` 倒计时及退出按钮语义消歧。
+
+### 修复与安全加固
+- **物理隔离连接报错与在线持久化报错**：在 `GDGMenuBarCore/GatewayStateReconciler.swift` 新增 `GatewayErrorState`，拆分 `GatewayStore.connectionError` 与 `actionError`，彻底修复健康 `refresh()` 瞬间擦除模式切换/Kill Switch `persist_error` 告警条的隐患。
+- **修复后台日志退出残留与并发回写竞态**：新增 `BGLogSelectionState` 与 `SequencedQueryGate`，任务退出自动回收 `expandedJobID` 与缓存，并通过可取消 Task、序列号门控、活跃态校验与安全百分号编码阻断退出后 404/旧响应污染缓存；补齐 Go `-race`（7/7）与 Swift `GDGMenuBarCoreTests`（21/21）全量回归单测。
+
+### 文档与评审
+- 新增阶段 5 交互体验评审报告与阶段 3 L3 验收复审闭环报告（`P0=0, P1=0, P2=0`），同步更新 `docs/RELEASE_NOTES.md`、`CHANGELOG.md`、中英文 `README`、`DESIGN` 与 `SECURITY` 至 `v0.9.0`。
+
 ## [0.8.0] - 2027-01-02
 
 ### 新增

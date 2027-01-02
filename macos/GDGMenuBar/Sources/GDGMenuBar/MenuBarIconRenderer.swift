@@ -5,7 +5,7 @@ import Foundation
 /// Renders crisp 18pt (@2x) macOS monochrome template icons for the top menu bar
 /// matching the Gemini Dev Gateway shield + four-point star visual identity.
 enum MenuBarIconRenderer {
-    static func icon(connected: Bool, mode: GatewayMode) -> NSImage {
+    static func icon(connected: Bool, mode: GatewayMode, hasUnreadAlerts: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
@@ -75,6 +75,12 @@ enum MenuBarIconRenderer {
                 bolt.closeSubpath()
                 ctx.addPath(bolt)
                 ctx.fillPath()
+            }
+
+            // 4. Unread HARD_DENY alert indicator (top-right, cleanly separated from bottom-right mode badge)
+            if connected && hasUnreadAlerts {
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: CGRect(x: 13.0, y: 13.0, width: 4.2, height: 4.2))
             }
             return true
         }

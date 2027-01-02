@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -571,6 +572,155 @@ func (s *Store) UpdateWorkspaces(action, targetPath string) ([]string, error) {
 	s.current.Store(p)
 	s.generation.Add(1)
 	return p.Workspaces, nil
+}
+
+// ErrInvalidLimits indicates caller-supplied task limits failed bounds validation.
+var ErrInvalidLimits = errors.New("invalid task limits")
+
+// UpdateTaskLimits atomically updates limits.client_sync_wait_sec.gemini-mac and
+// limits.max_detached_tasks in memory and on disk (preserving YAML comments and 0600 permissions).
+func (s *Store) UpdateTaskLimits(geminiSyncWaitSec int, maxDetachedTasks int) (LimitsConfig, error) {
+	cur := s.current.Load()
+	if cur == nil {
+		return LimitsConfig{}, errors.New("no active policy loaded")
+	}
+	maxTimeout := cur.Limits.MaxTimeoutSec
+	if maxTimeout <= 0 {
+		maxTimeout = 600
+	}
+	if geminiSyncWaitSec < 0 || geminiSyncWaitSec > maxTimeout {
+		return LimitsConfig{}, fmt.Errorf("%w: gemini_sync_wait_sec (%d) must be in 0..%d", ErrInvalidLimits, geminiSyncWaitSec, maxTimeout)
+	}
+	if maxDetachedTasks < 1 || maxDetachedTasks > 64 {
+		return LimitsConfig{}, fmt.Errorf("%w: max_detached_tasks (%d) must be in 1..64", ErrInvalidLimits, maxDetachedTasks)
+	}
+
+	if s.path == "" {
+		next := *cur
+		clonedMap := make(map[string]int, len(cur.Limits.ClientSyncWaitSec)+1)
+		for k, v := range cur.Limits.ClientSyncWaitSec {
+			clonedMap[k] = v
+		}
+		clonedMap["gemini-mac"] = geminiSyncWaitSec
+		next.Limits.ClientSyncWaitSec = clonedMap
+		next.Limits.MaxDetachedTasks = maxDetachedTasks
+		s.current.Store(&next)
+		s.generation.Add(1)
+		return next.Limits, nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return LimitsConfig{}, fmt.Errorf("read policy file: %w", err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return LimitsConfig{}, fmt.Errorf("parse policy yaml: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return LimitsConfig{}, errors.New("policy yaml root must be a mapping")
+	}
+	root := doc.Content[0]
+
+	limitsNode := findOrCreateYAMLMap(root, "limits")
+	clientWaitNode := findOrCreateYAMLMap(limitsNode, "client_sync_wait_sec")
+	setYAMLIntScalar(clientWaitNode, "gemini-mac", geminiSyncWaitSec)
+	setYAMLIntScalar(limitsNode, "max_detached_tasks", maxDetachedTasks)
+
+	var out strings.Builder
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return LimitsConfig{}, fmt.Errorf("encode policy yaml: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return LimitsConfig{}, fmt.Errorf("close yaml encoder: %w", err)
+	}
+	encoded := []byte(out.String())
+
+	p, err := Parse(encoded)
+	if err != nil {
+		return LimitsConfig{}, fmt.Errorf("validate updated policy: %w", err)
+	}
+
+	dir := filepath.Dir(s.path)
+	tmp, err := os.CreateTemp(dir, ".policy-*.yaml.tmp")
+	if err != nil {
+		return LimitsConfig{}, fmt.Errorf("create temp policy file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return LimitsConfig{}, fmt.Errorf("write temp policy: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return LimitsConfig{}, fmt.Errorf("sync temp policy: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return LimitsConfig{}, fmt.Errorf("chmod temp policy: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return LimitsConfig{}, fmt.Errorf("close temp policy: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return LimitsConfig{}, fmt.Errorf("atomic rename policy: %w", err)
+	}
+	cleanup = false
+
+	if ov := s.overrideMode.Load(); ov != nil {
+		p.Mode = *ov
+	}
+	s.current.Store(p)
+	s.generation.Add(1)
+	return p.Limits, nil
+}
+
+func findOrCreateYAMLMap(parent *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(parent.Content); i += 2 {
+		if parent.Content[i].Value == key {
+			val := parent.Content[i+1]
+			if val.Kind != yaml.MappingNode {
+				val.Kind = yaml.MappingNode
+				val.Tag = "!!map"
+				val.Value = ""
+				val.Content = nil
+			}
+			return val
+		}
+	}
+	kNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}
+	vNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	parent.Content = append(parent.Content, kNode, vNode)
+	return vNode
+}
+
+func setYAMLIntScalar(parent *yaml.Node, key string, value int) {
+	strVal := strconv.Itoa(value)
+	for i := 0; i+1 < len(parent.Content); i += 2 {
+		if parent.Content[i].Value == key {
+			v := parent.Content[i+1]
+			v.Kind = yaml.ScalarNode
+			v.Tag = "!!int"
+			v.Value = strVal
+			v.Content = nil
+			return
+		}
+	}
+	kNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}
+	vNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strVal}
+	parent.Content = append(parent.Content, kNode, vNode)
 }
 
 func normalizeWorkspaceForCompare(p string) string {

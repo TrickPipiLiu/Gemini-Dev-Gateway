@@ -184,6 +184,19 @@ struct ClientsTabView: View {
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+
+            if item.kind == .geminiMac {
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.caption2)
+                        .foregroundStyle(.blue)
+                        .padding(.top, 1)
+                    Text(l10n.geminiSchemaRefreshTip)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .padding(12)
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 9))

@@ -29,6 +29,7 @@ struct ProfilesTabView: View {
                     ForEach(store.profiles) { profile in
                         ProfileCardView(
                             profile: profile,
+                            missingBins: store.missingBins,
                             l10n: l10n,
                             disabled: !store.connected || store.isMutatingProfile,
                             onToggle: { enabled in
@@ -48,6 +49,7 @@ struct ProfilesTabView: View {
 
 private struct ProfileCardView: View {
     let profile: ProfileStatusDTO
+    let missingBins: Set<String>
     let l10n: L10n
     let disabled: Bool
     let onToggle: (Bool) -> Void
@@ -89,13 +91,33 @@ private struct ProfileCardView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: 6) {
+            WrappingFlowLayout(spacing: 5, lineSpacing: 5) {
                 ForEach(profile.binaries, id: \.self) { bin in
-                    Text(bin)
-                        .font(.system(size: 10, design: .monospaced))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+                    let isMissing = missingBins.contains(bin)
+                    HStack(spacing: 3) {
+                        if isMissing {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.orange)
+                        }
+                        Text(bin)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(isMissing ? .secondary : .primary)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        isMissing ? Color.orange.opacity(0.08) : Color.primary.opacity(0.07),
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(
+                                isMissing ? Color.orange.opacity(0.35) : Color.clear,
+                                style: StrokeStyle(lineWidth: 0.8, dash: [2.5, 2])
+                            )
+                    )
+                    .help(isMissing ? l10n.missingBinTooltip(bin) : bin)
                 }
             }
 

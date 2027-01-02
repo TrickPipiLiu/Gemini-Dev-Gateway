@@ -1,6 +1,12 @@
 import SwiftUI
 import AppKit
 
+private struct AuditQueryCriteria: Equatable {
+    let query: String
+    let decision: String
+    let client: String
+}
+
 struct AuditSearchTabView: View {
     @ObservedObject var store: GatewayStore
     let l10n: L10n
@@ -10,9 +16,18 @@ struct AuditSearchTabView: View {
     @State private var clientFilter: String = ""
     @State private var expandedEventID: String?
     @State private var copiedID: String?
+    @State private var debounceTask: Task<Void, Never>?
+    @State private var lastDispatchedCriteria: AuditQueryCriteria?
+
+    private var currentCriteria: AuditQueryCriteria {
+        AuditQueryCriteria(query: query, decision: decisionFilter, client: clientFilter)
+    }
 
     private var knownClients: [String] {
         var set = Set<String>()
+        if !clientFilter.isEmpty {
+            set.insert(clientFilter)
+        }
         for ev in store.auditResults {
             if let c = ev.client, !c.isEmpty { set.insert(c) }
         }
@@ -33,7 +48,7 @@ struct AuditSearchTabView: View {
                     TextField(l10n.searchPlaceholder, text: $query)
                         .textFieldStyle(.plain)
                         .font(.caption)
-                        .onSubmit { runQuery() }
+                        .onSubmit { runQuery(force: true) }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -48,7 +63,11 @@ struct AuditSearchTabView: View {
                 }
                 .labelsHidden()
                 .frame(width: 118)
-                .onChange(of: decisionFilter) { _ in runQuery() }
+                .onChange(of: decisionFilter) { _ in
+                    if currentCriteria != lastDispatchedCriteria {
+                        runQuery()
+                    }
+                }
 
                 Picker("", selection: $clientFilter) {
                     Text(l10n.allClients).tag("")
@@ -58,10 +77,14 @@ struct AuditSearchTabView: View {
                 }
                 .labelsHidden()
                 .frame(width: 110)
-                .onChange(of: clientFilter) { _ in runQuery() }
+                .onChange(of: clientFilter) { _ in
+                    if currentCriteria != lastDispatchedCriteria {
+                        runQuery()
+                    }
+                }
 
                 Button {
-                    runQuery()
+                    runQuery(force: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.caption)
@@ -71,17 +94,24 @@ struct AuditSearchTabView: View {
                 .help(l10n.refresh)
             }
 
-            HStack {
+            HStack(spacing: 6) {
                 Text(l10n.auditCountSummary(store.auditResults.count))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                if store.isLoadingAudit {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(l10n.loadingAudit)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
                 Spacer()
                 if !query.isEmpty || decisionFilter != "all" || !clientFilter.isEmpty {
                     Button(l10n.clearFilters) {
                         query = ""
                         decisionFilter = "all"
                         clientFilter = ""
-                        runQuery()
+                        runQuery(force: true)
                     }
                     .buttonStyle(.link)
                     .font(.caption2)
@@ -128,14 +158,43 @@ struct AuditSearchTabView: View {
         }
         .padding(16)
         .onAppear {
-            runQuery()
+            if let pending = store.pendingAuditSearchQuery {
+                query = pending
+                store.pendingAuditSearchQuery = nil
+            }
+            runQuery(force: true)
+        }
+        .onChange(of: store.pendingAuditSearchQuery) { pending in
+            if let pending {
+                query = pending
+                store.pendingAuditSearchQuery = nil
+                runQuery(force: true)
+            }
         }
         .onChange(of: query) { _ in
-            runQuery()
+            debounceTask?.cancel()
+            guard currentCriteria != lastDispatchedCriteria else { return }
+            debounceTask = Task {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard currentCriteria != lastDispatchedCriteria else { return }
+                    runQuery()
+                }
+            }
+        }
+        .onDisappear {
+            debounceTask?.cancel()
         }
     }
 
-    private func runQuery() {
+    private func runQuery(force: Bool = false) {
+        debounceTask?.cancel()
+        let criteria = currentCriteria
+        if !force && criteria == lastDispatchedCriteria {
+            return
+        }
+        lastDispatchedCriteria = criteria
         store.queryAudit(limit: 200, decision: decisionFilter, clientFilter: clientFilter, query: query)
     }
 

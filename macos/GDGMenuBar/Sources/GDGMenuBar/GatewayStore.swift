@@ -88,36 +88,17 @@ struct AuditEventDTO: Codable, Identifiable {
     }
 }
 
-struct BGJobDTO: Codable, Identifiable {
-    let job_id: String
-    let kind: String?
-    let lane: String?
-    let display_cmd: String?
-    let bin: String
-    let cwd: String
-    let pid: Int
-    let running: Bool
-    let timed_out: Bool?
-    let uptime_sec: Int64
-
-    var id: String { job_id }
-
-    var summary: BGJobSummary {
-        BGJobSummary(
-            jobID: job_id,
-            bin: bin,
-            displayCmd: display_cmd,
-            kind: kind,
-            lane: lane,
-            pid: pid
-        )
-    }
-}
-
 struct BGLogsDTO: Codable {
     let job: BGJobDTO
     let logs: String
     let overflow: Bool
+}
+
+struct LimitsResponseDTO: Codable {
+    let sync_wait_sec: Int
+    let gemini_sync_wait_sec: Int
+    let max_detached_tasks: Int
+    let max_timeout_sec: Int
 }
 
 struct WorkspaceMutationDTO: Codable {
@@ -178,6 +159,11 @@ struct GatewayStatusDTO: Codable {
     let last_mcp_reject_reason: String?
     let last_reload_error: String?
     let last_reload_at: String?
+    let sync_wait_sec: Int?
+    let gemini_sync_wait_sec: Int?
+    let max_detached_tasks: Int?
+    let max_timeout_sec: Int?
+    let missing_bins: [String]?
 }
 
 @MainActor
@@ -198,7 +184,8 @@ final class GatewayStore: ObservableObject {
     @Published var bgLogsByID: [String: String] = [:]
     @Published var bgPreviewURLsByID: [String: URL] = [:]
     @Published var recentEvents: [AuditEventDTO] = []
-    @Published var lastError: String?
+    @Published var connectionError: String?
+    @Published var actionError: String?
     @Published var workspaceError: String?
     @Published var lastRemovedWorkspace: String?
     @Published var lastReloadError: String = ""
@@ -219,6 +206,18 @@ final class GatewayStore: ObservableObject {
     @Published var auditResults: [AuditEventDTO] = []
     @Published var isLoadingAudit: Bool = false
 
+    // v0.8.0+ Task Limits, Missing Bins, Live Log Drawer & Deep-Link Navigation
+    @Published var geminiSyncWaitSec: Int = 15
+    @Published var maxDetachedTasks: Int = 8
+    @Published var maxTimeoutSec: Int = 600
+    @Published var missingBins: Set<String> = []
+    @Published var limitsError: String?
+    @Published var isMutatingLimits: Bool = false
+    @Published var limitsSavedNotice: Bool = false
+    @Published var activeLogJobID: String? = nil
+    @Published var requestedSettingsTab: SettingsTab? = nil
+    @Published var pendingAuditSearchQuery: String? = nil
+
     // Wave 2 (P2-2 & P2-3): Notifications & Timed Mode Auto-Restore (Review / Turbo)
     @Published var unreadAlertCount: Int = 0
     @Published var notificationsEnabled: Bool = NotificationManager.shared.isEnabled
@@ -231,6 +230,11 @@ final class GatewayStore: ObservableObject {
     private var undoWorkspaceTask: Task<Void, Never>?
     private var isPopoverOpen: Bool = false
     private var refreshTask: Task<Void, Never>?
+    private var auditQueryTask: Task<Void, Never>?
+    private var auditQueryGate = SequencedQueryGate()
+    private var bgLogFetchTask: Task<Void, Never>?
+    private var bgLogFetchGate = SequencedQueryGate()
+    private var errorState = GatewayErrorState()
     private var mutationTask: Task<Void, Never>?
     private var stateVersion: UInt64 = 0
     private var didAutoBootstrap: Bool = false
@@ -260,6 +264,27 @@ final class GatewayStore: ObservableObject {
             refresh()
         }
         rescheduleTimer()
+    }
+
+    private func syncErrorState() {
+        connectionError = errorState.connectionError
+        actionError = errorState.actionError
+    }
+
+    func dismissActionError() {
+        errorState.dismissActionError()
+        syncErrorState()
+    }
+
+    func setActiveLogJobID(_ id: String?) {
+        if activeLogJobID != id {
+            activeLogJobID = id
+        }
+        if id == nil {
+            bgLogFetchTask?.cancel()
+            bgLogFetchTask = nil
+            bgLogFetchGate.invalidate()
+        }
     }
 
     func setNotificationsEnabled(_ enabled: Bool) {
@@ -334,6 +359,34 @@ final class GatewayStore: ObservableObject {
                     self.detectBGJobExits(newRunning: runningJobs)
                     self.bgJobs = runningJobs
 
+                    let activeIDs = Set(runningJobs.map { $0.job_id })
+                    self.bgLogsByID = BGJobMonitor.pruneCache(self.bgLogsByID, activeJobIDs: activeIDs)
+                    self.bgPreviewURLsByID = BGJobMonitor.pruneCache(self.bgPreviewURLsByID, activeJobIDs: activeIDs)
+                    if let activeLogID = self.activeLogJobID {
+                        if activeIDs.contains(activeLogID) {
+                            if self.isPopoverOpen {
+                                self.fetchBGLogs(jobID: activeLogID)
+                            }
+                        } else {
+                            self.setActiveLogJobID(nil)
+                        }
+                    }
+
+                    if let waitSec = status.gemini_sync_wait_sec {
+                        self.geminiSyncWaitSec = waitSec
+                    }
+                    if let maxTasks = status.max_detached_tasks, maxTasks > 0 {
+                        self.maxDetachedTasks = maxTasks
+                    }
+                    if let maxTimeout = status.max_timeout_sec, maxTimeout > 0 {
+                        self.maxTimeoutSec = maxTimeout
+                    }
+                    if let missing = status.missing_bins {
+                        self.missingBins = Set(missing)
+                    } else {
+                        self.missingBins = []
+                    }
+
                     let reversedEvents = (status.recent_events ?? []).reversed()
                     self.recentEvents = Array(reversedEvents)
                     self.processNewAlertNotifications(events: status.recent_events ?? [])
@@ -353,7 +406,8 @@ final class GatewayStore: ObservableObject {
                     } else {
                         self.lastReloadAt = nil
                     }
-                    self.lastError = nil
+                    self.errorState.recordRefreshSuccess()
+                    self.syncErrorState()
 
                     if !self.didAutoBootstrap && DaemonBootstrapper.needsDaemonReload(
                         runningExePath: status.exe_path,
@@ -368,7 +422,8 @@ final class GatewayStore: ObservableObject {
                 await MainActor.run {
                     guard self.stateVersion == expectedVersion else { return }
                     self.connected = false
-                    self.lastError = error.localizedDescription
+                    self.errorState.recordRefreshFailure(error.localizedDescription)
+                    self.syncErrorState()
                     if !self.didAutoBootstrap && DaemonBootstrapper.resolveDaemonBinary() != nil {
                         self.didAutoBootstrap = true
                         self.startGateway()
@@ -419,7 +474,8 @@ final class GatewayStore: ObservableObject {
     func startGateway() {
         guard !isBootstrapping else { return }
         isBootstrapping = true
-        lastError = nil
+        errorState.clearConnectionError()
+        syncErrorState()
         let client = self.client
         Task.detached(priority: .userInitiated) {
             do {
@@ -438,7 +494,8 @@ final class GatewayStore: ObservableObject {
             } catch {
                 await MainActor.run {
                     self.isBootstrapping = false
-                    self.lastError = error.localizedDescription
+                    self.errorState.recordRefreshFailure(error.localizedDescription)
+                    self.syncErrorState()
                 }
             }
         }
@@ -448,9 +505,12 @@ final class GatewayStore: ObservableObject {
         do {
             try DaemonBootstrapper.setLoginItem(enabled: enabled)
             refreshLoginItemState()
+            errorState.recordActionSuccess()
+            syncErrorState()
         } catch {
             refreshLoginItemState()
-            lastError = error.localizedDescription
+            errorState.recordActionFailure(error.localizedDescription)
+            syncErrorState()
         }
     }
 
@@ -485,15 +545,16 @@ final class GatewayStore: ObservableObject {
             case .success(let resp):
                 if self.stateVersion == targetVersion {
                     self.mode = resp.mode
-                    if let pErr = resp.persist_error, !pErr.isEmpty {
-                        self.lastError = "Mode switched in memory, but persist failed: \(pErr)"
-                    } else {
-                        self.lastError = nil
-                    }
+                    self.errorState.recordActionSuccess(
+                        persistError: resp.persist_error,
+                        persistPrefix: "Mode switched in memory, but persist failed"
+                    )
+                    self.syncErrorState()
                     self.refresh()
                 }
             case .failure(let error):
-                self.lastError = error.localizedDescription
+                self.errorState.recordActionFailure(error.localizedDescription)
+                self.syncErrorState()
             }
         }
     }
@@ -642,7 +703,60 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    func updateTaskLimits(geminiSyncWaitSec: Int, maxDetachedTasks: Int) {
+        stateVersion &+= 1
+        let targetVersion = stateVersion
+        isMutatingLimits = true
+        limitsError = nil
+        limitsSavedNotice = false
+        let client = self.client
+        enqueueMutation { [weak self] in
+            guard let self else { return }
+            struct Payload: Encodable {
+                let gemini_sync_wait_sec: Int
+                let max_detached_tasks: Int
+            }
+            let result: Result<LimitsResponseDTO, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let body = try JSONEncoder().encode(Payload(
+                        gemini_sync_wait_sec: geminiSyncWaitSec,
+                        max_detached_tasks: maxDetachedTasks
+                    ))
+                    let data = try client.request(method: "POST", path: "/v1/limits", body: body)
+                    let resp = try JSONDecoder().decode(LimitsResponseDTO.self, from: data)
+                    return .success(resp)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            self.isMutatingLimits = false
+            switch result {
+            case .success(let resp):
+                self.geminiSyncWaitSec = resp.gemini_sync_wait_sec
+                self.maxDetachedTasks = resp.max_detached_tasks
+                self.maxTimeoutSec = resp.max_timeout_sec
+                self.limitsError = nil
+                self.limitsSavedNotice = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    self?.limitsSavedNotice = false
+                }
+                if self.stateVersion == targetVersion {
+                    self.refresh()
+                }
+            case .failure(let error):
+                self.limitsError = error.localizedDescription
+            }
+        }
+    }
+
+    func openAuditSearch(for query: String) {
+        pendingAuditSearchQuery = query
+        requestedSettingsTab = .audit
+    }
+
     func queryAudit(limit: Int = 200, decision: String = "all", clientFilter: String = "", query: String = "") {
+        auditQueryTask?.cancel()
+        let expectedSeq = auditQueryGate.issue()
         isLoadingAudit = true
         let client = self.client
         var comps = URLComponents()
@@ -660,16 +774,20 @@ final class GatewayStore: ObservableObject {
         comps.queryItems = items
         let path = comps.string ?? "/v1/audit"
 
-        Task.detached(priority: .userInitiated) {
+        auditQueryTask = Task.detached(priority: .userInitiated) {
             do {
                 let data = try client.request(method: "GET", path: path)
+                if Task.isCancelled { return }
                 let resp = try JSONDecoder().decode(AuditQueryResponseDTO.self, from: data)
                 await MainActor.run {
+                    guard self.auditQueryGate.accepts(expectedSeq) else { return }
                     self.auditResults = resp.events
                     self.isLoadingAudit = false
                 }
             } catch {
+                if Task.isCancelled { return }
                 await MainActor.run {
+                    guard self.auditQueryGate.accepts(expectedSeq) else { return }
                     self.isLoadingAudit = false
                 }
             }
@@ -677,22 +795,47 @@ final class GatewayStore: ObservableObject {
     }
 
     func fetchBGLogs(jobID: String, tail: Int = 30) {
+        activeLogJobID = jobID
+        bgLogFetchTask?.cancel()
+        let expectedSeq = bgLogFetchGate.issue()
         let client = self.client
-        let encodedID = jobID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? jobID
-        let path = "/v1/bg/logs?job_id=\(encodedID)&tail=\(tail)"
-        Task.detached(priority: .userInitiated) {
+        let path = BGLogSelectionState.bgLogsPath(jobID: jobID, tail: tail)
+
+        bgLogFetchTask = Task.detached(priority: .userInitiated) {
             do {
                 let data = try client.request(method: "GET", path: path)
+                if Task.isCancelled { return }
                 let resp = try JSONDecoder().decode(BGLogsDTO.self, from: data)
                 let previewURL = Self.detectLoopbackURL(in: resp.logs)
                 await MainActor.run {
+                    let activeIDs = Set(self.bgJobs.map { $0.job_id })
+                    guard BGLogSelectionState.shouldApplyLogFetchResult(
+                        responseSeq: expectedSeq,
+                        latestSeq: self.bgLogFetchGate.latestSeq,
+                        jobID: jobID,
+                        activeLogJobID: self.activeLogJobID,
+                        activeJobIDs: activeIDs
+                    ) else {
+                        return
+                    }
                     self.bgLogsByID[jobID] = resp.logs
                     if let url = previewURL {
                         self.bgPreviewURLsByID[jobID] = url
                     }
                 }
             } catch {
+                if Task.isCancelled { return }
                 await MainActor.run {
+                    let activeIDs = Set(self.bgJobs.map { $0.job_id })
+                    guard BGLogSelectionState.shouldApplyLogFetchResult(
+                        responseSeq: expectedSeq,
+                        latestSeq: self.bgLogFetchGate.latestSeq,
+                        jobID: jobID,
+                        activeLogJobID: self.activeLogJobID,
+                        activeJobIDs: activeIDs
+                    ) else {
+                        return
+                    }
                     self.bgLogsByID[jobID] = "Error loading logs: \(error.localizedDescription)"
                 }
             }
@@ -730,14 +873,19 @@ final class GatewayStore: ObservableObject {
             }.value
             switch result {
             case .success:
+                if self.activeLogJobID == jobID {
+                    self.setActiveLogJobID(nil)
+                }
                 self.bgLogsByID.removeValue(forKey: jobID)
                 self.bgPreviewURLsByID.removeValue(forKey: jobID)
-                self.lastError = nil
+                self.errorState.recordActionSuccess()
+                self.syncErrorState()
                 if self.stateVersion == targetVersion {
                     self.refresh()
                 }
             case .failure(let error):
-                self.lastError = error.localizedDescription
+                self.errorState.recordActionFailure(error.localizedDescription)
+                self.syncErrorState()
             }
         }
     }
@@ -764,18 +912,20 @@ final class GatewayStore: ObservableObject {
                 self.mode = .readOnly
                 self.activeBGJobs = 0
                 self.bgJobs = []
+                self.setActiveLogJobID(nil)
                 self.bgLogsByID.removeAll()
                 self.bgPreviewURLsByID.removeAll()
-                if let pErr = resp.persist_error, !pErr.isEmpty {
-                    self.lastError = "Locked READ_ONLY in memory, but persist failed: \(pErr)"
-                } else {
-                    self.lastError = nil
-                }
+                self.errorState.recordActionSuccess(
+                    persistError: resp.persist_error,
+                    persistPrefix: "Locked READ_ONLY in memory, but persist failed"
+                )
+                self.syncErrorState()
                 if self.stateVersion == targetVersion {
                     self.refresh()
                 }
             case .failure(let error):
-                self.lastError = error.localizedDescription
+                self.errorState.recordActionFailure(error.localizedDescription)
+                self.syncErrorState()
             }
         }
     }

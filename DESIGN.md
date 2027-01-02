@@ -1,9 +1,9 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.8）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.9）
 
 **简体中文** | [English](docs/DESIGN.en.md)
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
-- **版本**：`v1.8`（已同步 v0.8.0 Managed-From-Birth 软等待自动转后台、`dev_bg(wait/script)`、`dev_fs_edit(batch_read/batch_patch)`、`gateway_status` 环境自省与 `GDGMenuBar` `BGJobMonitor` 升级；完整设计基线见 `docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md`）
+- **版本**：`v1.9`（已同步 v0.9.0 控制面 `POST /v1/limits` 限额原子写回、未启用 Profile 缺失工具预检、主弹窗顶底固定防裁切模块化架构与 `GatewayStateReconciler` 状态机加固；历史 `v0.8.0` 设计基线见 `docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md`）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -487,3 +487,8 @@ Gemini-Dev-Gateway/
 - **`dev_bg` 增强与内联防爆**：新增 `action="wait"`（夹紧 `wait_sec` 且完成态省略重复 `BGLogs`，保留旧 Schema 客户端 `status`/`logs` 降级兼容）与互斥 `start(script)` 通道（拒收负 `timeout_sec`）；`LogsWithResult` 统一施加 `MaxInlineOutputBytes`（16 KB）字节封顶；`BGJobInfo` 入池即脱敏并摘要化为 `<=160` 字符单行 `display_cmd`。
 - **`dev_fs_edit` 批量原语与 `gateway_status` 自省**：新增 `batch_read`（10 项 / 256 KB 预算 / 策略与软链违例整批 `HARD_DENY` / 全路径审计）与 `batch_patch`（10 文件 / 40 处编辑 / 原文件与改后累计均硬限 10 MB / 规范路径去重 / 字典序 `LockRepos` / 2 阶段暂存回滚）；`gateway_status` 新增 `effective_sync_wait_sec` 与按策略代数缓存的裸名 `missing_bins`。
 - **macOS 端侧协同**：新增 `GDGMenuBarCore/BGJobMonitor.swift`，`DaemonBootstrapper` 快捷命令补齐 `--client gemini-mac`，`GatewayStore` 仅对长驻 `service` 退出触发桌面通知，`PopoverView` 展示脱敏摘要与 `服务`/`任务`（Lane B 橙色）胶囊标签。详细架构与评审记录见 `docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md`。
+
+### 10.8 v0.9.0 交互式界面深度治理与控制面限额扩展
+- **本地控制面限额写回与预检缓存**：`GET /v1/status` 增补 `sync_wait_sec`、`gemini_sync_wait_sec`、`max_detached_tasks`、`max_timeout_sec` 与 `missing_bins`（对未启用内置 Stack Profile 通过 `runner.FindMissingBinsForCandidates` 临时并入其 `ExtraPaths` 探测并带 `60s` TTL；MCP `FindMissingAllowlistedBins` 维持严格生效路径口径）；新增 `POST /v1/limits` 调用 `Store.UpdateTaskLimits`（`yaml.Node` 保注释 + `Parse` 先验 + `0600` 原子重命名），以 `ErrInvalidLimits` 区分 `400` 参数校验与 `500` 磁盘故障并落盘控制面审计。
+- **端侧状态机下沉与布局安全保障**：新增 `GDGMenuBarCore/GatewayStateReconciler.swift`（`GatewayErrorState` 物理隔离 `connectionError`/`actionError` 防止 2.5s `refresh()` 擦除 `persist_error`；`BGLogSelectionState` 与 `SequencedQueryGate` 回收已退出任务展开态并阻断飞行中 404/乱序日志回写）；将 `PopoverView` 拆薄为 354 行（抽离 `BackgroundJobsSectionView`、`PopoverBannersSectionView`、`PopoverModeAndWorkspacesView`、`PopoverActivityAndFooterView`），固定顶栏与底部 Kill Switch/Footer 并由 `PopoverLayoutMetrics.middleBodyMax` 严格守恒保护极端矮屏安全可达性。
+- **交互细节闭环**：接线 `unreadAlertCount` 至菜单栏右上角未读 `HARD_DENY` 告警点；新增 `WrappingFlowLayout` 双阶段夹紧流式布局、`AuditSearchTabView` 250ms 防抖与深链去重、`PopoverWindowSizer` 多屏宿主高度回传、双语桌面通知与设置页 `⌘1`–`⌘4` 快捷键；通过阶段 5/3 全量 L3 验收与复审关闭（`docs/reviews/2027-01-02-gdg-menubar-ui-ux-stage3-review.md`）。

@@ -7,15 +7,16 @@ import GDGMenuBarCore
 struct PopoverWindowSizer: NSViewRepresentable {
     let width: CGFloat
     let contentHeight: CGFloat
+    var onScreenHeightChange: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> WindowSizingHelperView {
         let view = WindowSizingHelperView()
-        view.update(width: width, contentHeight: contentHeight)
+        view.update(width: width, contentHeight: contentHeight, onScreenHeightChange: onScreenHeightChange)
         return view
     }
 
     func updateNSView(_ nsView: WindowSizingHelperView, context: Context) {
-        nsView.update(width: width, contentHeight: contentHeight)
+        nsView.update(width: width, contentHeight: contentHeight, onScreenHeightChange: onScreenHeightChange)
     }
 }
 
@@ -23,6 +24,8 @@ final class WindowSizingHelperView: NSView {
     private var targetWidth: CGFloat = PopoverLayoutMetrics.popoverWidth
     private var targetContentHeight: CGFloat = 0
     private var lastAppliedFrameSize: CGSize = .zero
+    private var lastReportedScreenHeight: CGFloat = 0
+    private var onScreenHeightChange: ((CGFloat) -> Void)?
     private var keyWindowObserver: NSObjectProtocol?
     private weak var observedWindow: NSWindow?
 
@@ -39,7 +42,8 @@ final class WindowSizingHelperView: NSView {
         scheduleSync()
     }
 
-    func update(width: CGFloat, contentHeight: CGFloat) {
+    func update(width: CGFloat, contentHeight: CGFloat, onScreenHeightChange: ((CGFloat) -> Void)?) {
+        self.onScreenHeightChange = onScreenHeightChange
         let widthChanged = abs(targetWidth - width) > 0.5
         let heightChanged = abs(targetContentHeight - contentHeight) > 0.5
         targetWidth = width
@@ -78,6 +82,10 @@ final class WindowSizingHelperView: NSView {
     private func applyWindowSizeIfNeeded() {
         guard let window = self.window else { return }
         let visibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
+        if let screenH = visibleFrame?.height, screenH > 0, abs(lastReportedScreenHeight - screenH) > 1 {
+            lastReportedScreenHeight = screenH
+            onScreenHeightChange?(screenH)
+        }
         guard let clampedHeight = PopoverLayoutMetrics.targetWindowHeight(
             contentHeight: targetContentHeight,
             screenVisibleHeight: visibleFrame?.height

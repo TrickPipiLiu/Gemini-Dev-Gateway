@@ -267,10 +267,79 @@ struct L10n {
         }
     }
 
-    func accessibilityStatus(connected: Bool, mode: GatewayMode) -> String {
+    func accessibilityStatus(connected: Bool, mode: GatewayMode, unreadAlerts: Int = 0) -> String {
         if connected {
+            if unreadAlerts > 0 {
+                return lang == .zh
+                    ? "\(appTitle): \(modeLabel(mode))，\(unreadAlerts) 条未读安全拦截"
+                    : "\(appTitle): \(modeLabel(mode)), \(unreadAlerts) unread security alerts"
+            }
             return "\(appTitle): \(modeLabel(mode))"
         }
         return "\(appTitle): \(offline)"
+    }
+
+    // MARK: - Stage-5 UI/UX Remediation & v0.8.0 GUI Closure
+
+    var onlineErrorTitle: String { lang == .zh ? "操作提示" : "Action Notice" }
+    var dismiss: String { lang == .zh ? "关闭" : "Dismiss" }
+    var quitTooltip: String {
+        lang == .zh ? "退出菜单栏（后台网关保持运行）" : "Quit Menu Bar (Daemon Keeps Running)"
+    }
+    var copiedCommandToast: String { lang == .zh ? "已复制启动命令" : "Command copied" }
+    var copiedJSONToast: String { lang == .zh ? "已复制 stdio JSON" : "stdio JSON copied" }
+    var copiedDiagnosticsToast: String { lang == .zh ? "已复制脱敏诊断报告" : "Diagnostics copied" }
+    var copiedJobIDHelp: String { lang == .zh ? "复制任务 ID (job_id)" : "Copy Job ID" }
+    var copiedLogsHelp: String { lang == .zh ? "已复制日志" : "Logs copied" }
+    var liveRefreshBadge: String { lang == .zh ? "实时" : "Live" }
+    var searchInAudit: String { lang == .zh ? "在审计中检索" : "Search in Audit" }
+    var loadingAudit: String { lang == .zh ? "检索中…" : "Searching…" }
+    var settingsOfflineTitle: String {
+        lang == .zh ? "网关守护进程当前离线，配置变更需先启动网关。" : "Gateway daemon is offline. Start it to apply changes."
+    }
+
+    // Desktop Notifications (Localized)
+    var notifyHardDenyTitle: String {
+        lang == .zh ? "GDG 安全拦截 (HARD_DENY)" : "GDG Security Block (HARD_DENY)"
+    }
+    var notifyHardDenyDefaultBody: String {
+        lang == .zh ? "操作已被网关安全策略拦截。" : "Operation blocked by gateway security policy."
+    }
+    var notifyBGExitTitle: String {
+        lang == .zh ? "GDG 后台服务已退出" : "GDG Background Service Exited"
+    }
+    func notifyBGExitBody(_ name: String, _ pid: Int) -> String {
+        lang == .zh ? "\(name) (PID \(pid)) 已停止运行。" : "\(name) (PID \(pid)) is no longer running."
+    }
+
+    // Missing Binaries & v0.8.0 Task Limits
+    func missingBinTooltip(_ bin: String) -> String {
+        lang == .zh
+            ? "未在当前网关 PATH 中检测到「\(bin)」，请安装该工具或在 policy.yaml 补充 extra_paths。"
+            : "\"\(bin)\" was not found in the gateway PATH. Install it or add its directory to extra_paths."
+    }
+    var taskLimitsTitle: String {
+        lang == .zh ? "长命令自动转后台与并发上限" : "Auto-Detach & Task Concurrency"
+    }
+    var taskLimitsDesc: String {
+        lang == .zh
+            ? "针对 Gemini for Mac 20s 硬超时自动转入后台任务池，修改后保注释原子写回 policy.yaml。"
+            : "Auto-detaches long commands before Gemini for Mac's 20s hard timeout. Saves atomically to policy.yaml preserving comments."
+    }
+    var geminiSyncWaitLabel: String {
+        lang == .zh ? "Gemini for Mac 软等待（秒）" : "Gemini for Mac soft-wait (sec)"
+    }
+    var geminiSyncWaitOff: String { lang == .zh ? "0s (关)" : "0s (Off)" }
+    var maxDetachedTasksLabel: String {
+        lang == .zh ? "并发任务池上限" : "Max concurrent tasks"
+    }
+    var saveLimits: String { lang == .zh ? "保存并生效" : "Save & Apply" }
+    var limitsSaved: String { lang == .zh ? "已保存至 policy.yaml 并立即生效" : "Saved to policy.yaml and applied" }
+
+    // Gemini for Mac Schema Refresh Hint
+    var geminiSchemaRefreshTip: String {
+        lang == .zh
+            ? "升级至 v0.8.0+ 后，请在 Gemini「自定义 > 关联应用」删掉并重加一次 GDG 再新建对话，以刷新缓存的 batch_read / batch_patch / dev_bg(wait) Schema。"
+            : "After upgrading to v0.8.0+, remove and re-add GDG once in Gemini > Connected Apps and start a new chat to refresh cached batch_read / batch_patch / dev_bg(wait) schemas."
     }
 }
