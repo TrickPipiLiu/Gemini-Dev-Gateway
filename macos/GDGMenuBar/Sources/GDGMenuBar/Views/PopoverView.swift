@@ -703,8 +703,23 @@ struct PopoverView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(job.bin)
-                                .font(.caption.monospaced())
+                            HStack(spacing: 4) {
+                                let normalizedKind = BGJobMonitor.normalizedKind(job.kind)
+                                let isElevated = job.lane == "B"
+                                Text(normalizedKind == .task ? l10n.jobKindTask : l10n.jobKindService)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .foregroundStyle(isElevated ? Color.orange : (normalizedKind == .task ? Color.blue : Color.secondary))
+                                    .background(
+                                        (isElevated ? Color.orange.opacity(0.16) : (normalizedKind == .task ? Color.blue.opacity(0.14) : Color.secondary.opacity(0.14))),
+                                        in: Capsule()
+                                    )
+                                Text(BGJobMonitor.displayCommand(displayCmd: job.display_cmd, bin: job.bin))
+                                    .font(.caption.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                             Text("PID \(job.pid) · \(formatUptime(job.uptime_sec))")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.tertiary)

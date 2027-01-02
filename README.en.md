@@ -11,7 +11,7 @@ A local macOS MCP policy-gateway bridge (`127.0.0.1:8770/mcp`) and native SwiftU
 
 ## Key Features
 
-- **Dual-Lane MCP Policy Gateway**: 8 orthogonal tools split cleanly across Lane A (`destructiveHint: false` for zero-prompt dev workflows) and Lane B (`destructiveHint: true` for native human approval cards).
+- **Dual-Lane MCP Policy Gateway & Turn Step-Budget Optimization (`v0.8.0`)**: 8 orthogonal tools split cleanly across Lane A (`destructiveHint: false` for zero-prompt dev workflows) and Lane B (`destructiveHint: true` for native human approval cards), backed by Managed-From-Birth soft-wait auto-detach (`client_sync_wait_sec: 15` by default for `gemini-mac` to eliminate 20s `StdioMCPClient` hard timeouts and non-idempotent replay risk), `dev_bg(wait/script)` with 16 KB byte-capped logs, `dev_fs_edit` atomic `batch_read`/`batch_patch`, and `gateway_status` missing-binary probing.
 - **Deterministic Security Kernel**:
   - `workspace_paths_only` boundary enforcement on read/search tools (`cat`, `ls`, `head`, `tail`, `wc`, `find`, `grep`, `rg`, `fd`) with pattern-position awareness for `grep`/`rg`.
   - Strict Bash AST node allowlist (`mvdan.cc/sh/v3`) for `dev_shell_safe` in `AUTO_DEV` mode (switching to kernel hard-deny + remote Git escalation checks in `TURBO` mode), and kernel hard-deny AST checks for `elevated_exec` (blocks `sudo`, `rm -rf -- /`, glued short-flag paths, and secret assignments).
@@ -55,7 +55,7 @@ make install
 For formal signed releases (with Apple Developer ID + Hardened Runtime + Timestamp):
 
 ```bash
-GDG_VERSION=0.7.1 GDG_BUILD=4 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.8.0 GDG_BUILD=5 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### Option 4: Headless CLI-Only LaunchAgent (No Menu Bar App)
@@ -88,7 +88,7 @@ Modern Gemini for Mac (`1.153.4+` with Direct Local MCP Tools enabled) requires 
      ```text
      /Users/<your-username>/.local/bin/gdg proxy-stdio --client gemini-mac
      ```
-   - **Shortcut**: You can also click **Copy Command** on the menu bar onboarding banner (or Gear menu → **Copy Gemini Local MCP Command**) to copy `/Users/<your-username>/.local/bin/gdg proxy-stdio` (also works; audit source defaults to `stdio`).
+   - **Shortcut**: You can also click **Copy Command** on the menu bar onboarding banner (or Gear menu → **Copy Gemini Local MCP Command**) to copy the exact same `/Users/<your-username>/.local/bin/gdg proxy-stdio --client gemini-mac` command (with `gemini-mac` client attribution and 15s soft-wait auto-detach enabled out of the box).
    - > **Path requirement**: Always use the full absolute path `/Users/<your-username>/.local/bin/gdg` — **do not use `~`**, and **do not point into `/Applications/Gemini Dev Gateway.app/...`** (which contains spaces and sits outside `~/.local`). `~/.local` is allowlisted by default in Gemini for Mac's Seatbelt sandbox.
 2. **Add Local MCP in Gemini for Mac**:
    Open **Gemini for Mac** → **Customize > Connected Apps** (or `⌘,` **Settings > Connected Apps**) → **Add custom app** → switch to the **Local MCP** tab and fill in:
@@ -146,10 +146,10 @@ When Bearer token authentication is enabled, pass `["proxy-stdio", "--client", "
 | **Read-Only (`READ_ONLY`)** | `⌘3` | Locks all writes, background starts, and Lane B elevated commands; read-only queries only (also activated immediately by the Kill Switch). |
 | **Turbo (`TURBO`)** | `⌘4` | Workspace commands and scripts (including `python3 - << 'EOF'` heredocs, loops, variables, and workspace-relative executables like `.venv/bin/python`) run silently via Lane A; **still enforces** workspace boundaries, kernel hard-deny rules (`sudo`, `rm -rf /`, out-of-workspace `rm`, `hard_deny_paths`), and Git remote/history-rewrite approval (`push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` still escalate to `elevated_git_remote`). Displays a bottom-right lightning-bolt menu bar badge and supports optional `30m` / `1h` / `2h` auto-restore back to Auto. |
 
-> **How to activate `v0.7.0+` & Turbo Mode in Gemini for Mac**:
+> **How to activate `v0.8.0+` Soft-Wait Auto-Detach, Batch FS Ops & Turbo Mode in Gemini for Mac**:
 > 1. Upgrade via in-app **Check for Updates → Restart & Update** or `install.sh`, then relaunch **Gemini Dev Gateway.app** (automatically converges the daemon and syncs `~/.local/bin/gdg`).
-> 2. Switch to **Turbo** (`⌘4`) in the menu bar app (a bottom-right lightning-bolt badge appears on the menu bar icon).
-> 3. In Gemini for Mac **Customize > Connected Apps**, remove and re-add GDG once (using `/Users/<your-username>/.local/bin/gdg proxy-stdio --client gemini-mac`), then start a **new conversation** so Gemini refreshes its cached MCP tool descriptions and routes heredocs/scripts to zero-prompt `dev_shell_safe` instead of jumping straight to `elevated_exec`.
+> 2. `client_sync_wait_sec: 15` is enabled automatically for `gemini-mac` (preventing Gemini for Mac's 20s `StdioMCPClient` hard timeout and enabling `dev_bg(action="wait" | "start" script)`, `dev_fs_edit(op="batch_read" | "batch_patch")`, and `gateway_status` `missing_bins`); optionally switch to **Turbo** (`⌘4`) in the menu bar app when desired.
+> 3. In Gemini for Mac **Customize > Connected Apps**, remove and re-add GDG once (using `/Users/<your-username>/.local/bin/gdg proxy-stdio --client gemini-mac`), then start a **new conversation** so Gemini refreshes its cached MCP tool schemas and descriptions.
 
 ## Security & Trust Model
 
@@ -172,7 +172,7 @@ Regenerate the vector macOS app icon (`AppIcon.icns` + `AppIcon.png`):
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification, [docs/V050_REMEDIATION_PLAN.md](docs/V050_REMEDIATION_PLAN.md) for the v0.5.0 post-launch remediation plan, and [docs/RFC_V060_EVOLUTION.md](docs/RFC_V060_EVOLUTION.md) for the v0.6.0 product review & architecture evolution RFC.
+See [Architecture Design (EN)](docs/DESIGN.en.md) ([简体中文](DESIGN.md)) for the full architecture specification, [docs/REMEDIATION_PLAN.md](docs/REMEDIATION_PLAN.md) for the security & engineering audit log, [docs/UI_OPTIMIZATION_PLAN.md](docs/UI_OPTIMIZATION_PLAN.md) for the v0.4.0 UI/UX specification, [docs/V050_REMEDIATION_PLAN.md](docs/V050_REMEDIATION_PLAN.md) for the v0.5.0 post-launch remediation plan, [docs/RFC_V060_EVOLUTION.md](docs/RFC_V060_EVOLUTION.md) for the v0.6.0 product review & architecture evolution RFC, and [docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md](docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md) for the v0.8.0 step-budget & soft-wait async handoff RFC.
 
 ## Community & Governance
 

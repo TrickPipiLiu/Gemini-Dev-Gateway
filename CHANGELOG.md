@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
+### 新增
+- **Managed-From-Birth 统一托管与 `client_sync_wait_sec` 软等待自动转后台**：新增 `limits.sync_wait_sec`、`limits.client_sync_wait_sec`（默认兼容注入 `gemini-mac: 15`，支持显式 `0` 禁用）与 `limits.max_detached_tasks`（默认 `8`）；长耗时 `dev_exec`、`dev_shell_safe` 与已审批 `elevated_exec` 超软等待窗口后自动平稳转入独立 `task` 池，规避 Gemini for Mac `StdioMCPClient` 20s 硬超时与非幂等重跑风险，完整保留原 `timeout_sec` 硬截止、4 MB 并发安全分流捕获、`0600 spill_log` 与严格保序终态审计。
+- **`dev_bg` 支持 `wait` 与 `start(script)`**：新增 `action="wait"`（按客户端上限夹紧 `wait_sec` 并在退出时即时返回终态 `Result` 且省略冗余 `BGLogs`，兼容旧 Schema 客户端降级 `status`/`logs`）与互斥 `script` 参数（严格经 `EvaluateShellSafe` 与四档模式门禁校验）。
+- **`dev_fs_edit` 批量文件原语**：新增 `batch_read`（最多 10 项、256 KB 共享预算、策略/软链违例整批 `HARD_DENY` 零返回、良性 `ENOENT` 单项报错、全路径审计）与 `batch_patch`（最多 10 文件 / 40 处替换 / 原文件与改后累计均硬限 10 MB、规范路径去重、字典序 `LockRepos` 跨仓库防死锁、Phase-1 全检 + Phase-2a 预写 `fsync` + Phase-2b 失败自动回滚）。
+- **`gateway_status` 环境自省**：新增 `effective_sync_wait_sec` 与按策略代数缓存的裸名 `missing_bins`。
+- **macOS 菜单栏应用（`GDGMenuBar`）同步升级**：新增 `GDGMenuBarCore/BGJobMonitor.swift`；`DaemonBootstrapper` 快捷命令补齐 `--client gemini-mac`；`GatewayStore` 兼容解码 `kind`/`lane`/`display_cmd`/`timed_out` 并过滤瞬态 `task` 退出通知；`PopoverView` 展示脱敏单行摘要与 `服务`/`任务` 胶囊标签。
+
+### 安全与稳定性
+- **Kill Switch 全覆杀与早断即时回收**：`StopAllActive` 统一覆盖 `service` 与 `task` 双池（含 0–15s 同步在途任务）；`syncWaitSec > 0` 期间客户端提前取消（`reqCtx.Done()`）立即终止子进程组并注销任务。
+- **日志字节防爆与入池脱敏**：`LogsWithResult` 对所有 `BGLogs` 返回路径强制执行 `MaxInlineOutputBytes`（16 KB）字节封顶；`BGJobInfo` 入池即经 `RedactSecrets` 脱敏并截断为 `<=160` 字符单行摘要；`dev_bg(start)` 拒收负值 `timeout_sec`。
+- **全量竞态与端侧回归测试**：补齐 `config`/`control`/`mcpserver`/`runner` v0.8.0 `-race` 集成/白盒回滚单测及 4 组 Swift `BGJobMonitor` 单测（16/16 全绿）。
+
+### 文档
+- 新增 `docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md` 及阶段 2/3 L3 专家评审与复审闭环记录，同步更新 `docs/RELEASE_NOTES.md`、`configs/policy.example.yaml`、中英文 `README`、`DESIGN` 与 `SECURITY`。
+
 ## [0.7.1] - 2026-12-29
 
 ### 修复与优化

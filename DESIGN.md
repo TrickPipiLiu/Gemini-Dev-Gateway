@@ -1,9 +1,9 @@
-# Gemini Dev Gateway (GDG) 架构设计文档（v1.7）
+# Gemini Dev Gateway (GDG) 架构设计文档（v1.8）
 
 **简体中文** | [English](docs/DESIGN.en.md)
 
 - **项目名称**：`gemini-dev-gateway`（CLI / 守护进程二进制名：`gdg`，macOS 应用：`Gemini Dev Gateway.app`）
-- **版本**：`v1.7`（已同步 v0.7.0 `TURBO` 极速审批模式、`CheckHardDenyCommand`/`InspectShellGitCalls`、相对路径可执行文件解析、纯原生自动更新引擎、多客户端配置探测与 Diff 写入、技术栈预设包、内存审计检索与菜单栏视图拆分）
+- **版本**：`v1.8`（已同步 v0.8.0 Managed-From-Birth 软等待自动转后台、`dev_bg(wait/script)`、`dev_fs_edit(batch_read/batch_patch)`、`gateway_status` 环境自省与 `GDGMenuBar` `BGJobMonitor` 升级；完整设计基线见 `docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md`）
 - **目标平台**：macOS（Apple Silicon 优先）
 - **核心定位**：面向 Gemini for Mac 的本地 MCP 策略网关（Policy-Gateway Bridge），在不与 Antigravity 混用额度的前提下，提供「常规研发零弹窗自动放行 + 高危操作原生人工审批 + 宿主机完整工具链与网络 + 确定性代码级安全边界」的工程代理底座。
 
@@ -129,21 +129,21 @@ flowchart TB
 ### 4.1 Meta 工具（只读状态）
 | 工具名 | 注解 | 参数 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `gateway_status` | `readOnlyHint: true`, `destructiveHint: false` | 无 | 返回当前运行模式（`TURBO` / `AUTO_DEV` / `REVIEW_ALL` / `READ_ONLY`）、允许的工作区路径、活跃后台进程摘要、最近 5 条拦截记录。 |
+| `gateway_status` | `readOnlyHint: true`, `destructiveHint: false` | 无 | 返回当前运行模式（`TURBO` / `AUTO_DEV` / `REVIEW_ALL` / `READ_ONLY`）、允许的工作区路径、活跃后台进程计数、当前客户端生效的 `effective_sync_wait_sec`、按策略代数缓存的裸名 `missing_bins` 与最近 5 条拦截记录。 |
 
 ### 4.2 Lane A 工具（自动放行通道，`destructiveHint: false`）
 | 工具名 | 参数 | 核心校验规则 |
 | :--- | :--- | :--- |
-| `dev_exec` | `bin: string`, `args: string[]`, `cwd: string`, `timeout_sec?: int` | `cwd` 必须在工作区内；`AUTO_DEV` 模式下按 `leading_value_flags` 精准提取子命令后匹配 `binaries.auto_allow`（Fail-Closed）、校验 `deny_flags` 与 `hard_deny_paths`；`TURBO` 模式下跳过白名单限制并支持工作区相对路径可执行文件（如 `.venv/bin/python`，由 `resolveExecutable` 按 `cwd` 解析），强制执行 `CheckHardDenyCommand` 与 Git 远端审批/禁用参数守护。 |
-| `dev_shell_safe` | `script: string`, `cwd: string`, `timeout_sec?: int` | 零弹窗首选 Shell 工具：`AUTO_DEV` 模式下采用**严格 AST 节点白名单**（`mvdan.cc/sh/v3/syntax`，仅允许 `\|`/`&&`/`\|\|`、纯字面量参数与工作区内安全重定向，Here-Doc/循环/变量展开一律返回 `ESCALATION_REQUIRED`）；`TURBO` 模式下切为 `CheckHardDenyScript` + `InspectShellGitCalls`，允许工作区内任意脚本（含 `python3 - << 'EOF'` heredoc）零弹窗执行，同时仍硬拒绝内核红线并将 `git push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 升级至 `elevated_git_remote`。 |
-| `dev_git` | `action: enum`, `args?: string[]`, `cwd: string` | `action` 仅限 `status/diff/log/show/add/commit/fetch/pull/branch/checkout/switch/stash`；硬屏蔽 `-c`、`-C`（强制走 `cwd`）、`--config-env`、`--upload-pack` 等参数；执行时强制注入 `GIT_TERMINAL_PROMPT=0` 与 `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` 防止交互挂起，并通过透传 `SSH_AUTH_SOCK` 复用宿主机 `ssh-agent` 认证。 |
-| `dev_fs_edit` | `op: "read"\|"write"\|"patch"`, `path: string`, `content?: string`, `old_text?: string`, `new_text?: string` | 仅用于跨出 Connected Folders 的同工作区关联项目；经 `realpath` 校验严禁逃逸出 `workspaces` 或命中 `hard_deny_paths`；写入采用**同目录临时文件 + `fsync` + `os.Rename` 原子写**；`patch` 模式要求 `old_text` 在文件中**唯一匹配**，否则报错拒绝。 |
-| `dev_bg` | `action: "start"\|"logs"\|"status"\|"stop"\|"list"`, `job_id?: string`, `bin?: string`, `args?: string[]`, `cwd?: string`, `tail_lines?: int` | `start` 命令必须通过 `dev_exec` 策略校验；并发上限默认 5 个；单 Job 环形日志缓冲上限 `1 MB`；默认空闲 TTL 2 小时自动清理。 |
+| `dev_exec` | `bin: string`, `args: string[]`, `cwd: string`, `timeout_sec?: int` | `cwd` 必须在工作区内；`AUTO_DEV` 模式下按 `leading_value_flags` 精准提取子命令后匹配 `binaries.auto_allow`（Fail-Closed）、校验 `deny_flags` 与 `hard_deny_paths`；`TURBO` 模式下跳过白名单限制并支持工作区相对路径可执行文件（如 `.venv/bin/python`，由 `resolveExecutable` 按 `cwd` 解析），强制执行 `CheckHardDenyCommand` 与 Git 远端审批/禁用参数守护；经 Managed-From-Birth 托管并在超过客户端 `client_sync_wait_sec` 时自动转入 `task` 池（`detached: true`）。 |
+| `dev_shell_safe` | `script: string`, `cwd: string`, `timeout_sec?: int` | 零弹窗首选 Shell 工具：`AUTO_DEV` 模式下采用**严格 AST 节点白名单**（`mvdan.cc/sh/v3/syntax`，仅允许 `\|`/`&&`/`\|\|`、纯字面量参数与工作区内安全重定向，Here-Doc/循环/变量展开一律返回 `ESCALATION_REQUIRED`）；`TURBO` 模式下切为 `CheckHardDenyScript` + `InspectShellGitCalls`，允许工作区内任意脚本（含 `python3 - << 'EOF'` heredoc）零弹窗执行，同时仍硬拒绝内核红线并将 `git push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 升级至 `elevated_git_remote`；超客户端软等待时间自动转入 `task` 池。 |
+| `dev_git` | `action: enum`, `args?: string[]`, `cwd: string` | `action` 仅限 `status/diff/log/show/add/commit/fetch/pull/branch/checkout/switch/stash`；硬屏蔽 `-c`、`-C`（强制走 `cwd`）、`--config-env`、`--upload-pack` 等参数；保持纯同步执行（不跨后台协程持 `LockRepo`），强制注入 `GIT_TERMINAL_PROMPT=0` 与 `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` 防止交互挂起，并通过透传 `SSH_AUTH_SOCK` 复用宿主机 `ssh-agent` 认证。 |
+| `dev_fs_edit` | `op: "read"\|"write"\|"patch"\|"multi_patch"\|"batch_read"\|"batch_patch"`, `path?: string`, `reads?: FSReadItem[]`, `file_edits?: FSFilePatch[]` 等 | `Path` 改为 `omitempty` 并严格互斥校验；经 `realpath` 与 `os.Lstat` 严禁逃逸出 `workspaces`、命中 `hard_deny_paths` 或跟随软链；`batch_read` 支持最多 10 项 / `256 KB` 共享预算（安全违例整批 `HARD_DENY` 零返回，良性 `ENOENT` 单项报错）；`batch_patch` 支持最多 10 文件 / 40 处唯一替换 / 原文件与改后累计均限 `10 MB`，采用规范路径去重 + 字典序 `LockRepos` + Phase-1 全检 + Phase-2a 预写 `fsync` + Phase-2b 异常自动回滚。 |
+| `dev_bg` | `action: "start"\|"wait"\|"logs"\|"status"\|"stop"\|"list"`, `job_id?: string`, `bin?: string`, `args?: string[]`, `script?: string`, `cwd?: string`, `timeout_sec?: int`, `wait_sec?: int`, `tail_lines?: int` | 双配额池隔离长驻 `service`（默认 5 个、空闲 TTL 2 小时）与瞬态 `task`（默认 8 个、硬截止 `timeout_sec`）；`start` 强制 `bin`/`script` 互斥并拒绝负 `timeout_sec`（`script` 经 `EvaluateShellSafe` 校验）；`wait` 按客户端软等待上限夹紧并完成态去重 `BGLogs`；`LogsWithResult` 强制 `MaxInlineOutputBytes`（16 KB）字节封顶；`BGJobInfo` 入池即脱敏摘要化。 |
 
 ### 4.3 Lane B 工具（高危人工审批通道，`destructiveHint: true`）
 | 工具名 | 参数 | 核心校验规则 |
 | :--- | :--- | :--- |
-| `elevated_exec` | `command: string`, `cwd: string`, `reason: string`, `timeout_sec?: int` | 高危回落通道（仅在 Lane A 返回 `ESCALATION_REQUIRED` 后调用），必定触发原生审批卡；用户放行后先经 `READ_ONLY` 模式检查，再由 `mvdan.cc/sh` AST 解析执行内核 `hard_deny` 检查（阻断 `sudo`、`rm -rf /`、`mkfs`、`dd`、读取 `~/.ssh` 私钥等），通过后执行并写入高危审计日志。 |
+| `elevated_exec` | `command: string`, `cwd: string`, `reason: string`, `timeout_sec?: int` | 高危回落通道（仅在 Lane A 返回 `ESCALATION_REQUIRED` 后调用），必定触发原生审批卡；用户放行后先经 `READ_ONLY` 模式检查，再由 `mvdan.cc/sh` AST 解析执行内核 `hard_deny` 检查（阻断 `sudo`、`rm -rf /`、`mkfs`、`dd`、读取 `~/.ssh` 私钥等）；支持超过客户端软等待窗口后自动转入 `task` 池并保留 `lane: "B"` 终态审计（后续 `dev_bg(wait)` 零二次弹窗）。 |
 | `elevated_git_remote` | `action: "push"\|"reset"\|"rebase"\|"clean"\|"tag"`, `args?: string[]`, `cwd: string`, `reason: string` | 触发原生审批卡；同样注入 `GIT_TERMINAL_PROMPT=0` 与 `BatchMode=yes`；对 `--force` 推送至 `main`/`master` 在卡片 `reason` 与审计日志中显式标记 `CRITICAL`。 |
 
 ---
@@ -481,3 +481,9 @@ Gemini-Dev-Gateway/
 - **控制面与策略能力**：新增 `GET/POST /v1/profiles`（技术栈预设包启停）与 `GET /v1/audit`（按客户端 / 决策 / 关键词检索内存审计）；`POST /v1/mode` 与 Kill Switch 将 `mode:` 原子写回 `policy.yaml` 并返回 `persisted` / `persist_error`；`dev_fs_edit` 新增区间读取（`start_line` / `end_line` / `line_numbers`）与最多 20 段 `multi_patch`。
 - **菜单栏工程化**：千行 `GDGMenuBarApp.swift` 拆分为 `PopoverView`、`WorkspacesTabView`、`ProfilesTabView`、`AuditSearchTabView`、`ClientsTabView`、`EventRowView`、`SettingsWindowView`，新增 `NotificationManager` 通知与热重载失败告警。
 - **发布工程**：新增 `install.sh` 一行安装、`scripts/release.sh`（`--bump` / `--check` / `--tag`）、`docs/RELEASE_NOTES.md`、`docs/RELEASE_WORKFLOW.md` 与 `.github/workflows/release.yml`；`scripts/build-app.sh` 引入 `BASE_VERSION` + `BASE_BUILD` 单一版本来源，`release.yml` 校验标签、版本、发布说明与文档支持表一致后发布 4 个资产。
+
+### 10.7 v0.8.0 单回合步数降耗与软等待转后台增量
+- **Managed-From-Birth 统一托管与双池隔离**：`BGManager.RunManagedTask` 统一承接 `dev_exec`、`dev_shell_safe` 与 `elevated_exec`，独立 `timeout_sec` 硬截止定时器与 `service`（`max_bg_jobs: 5`）/ `task`（`max_detached_tasks: 8`）双配额池隔离；支持 `limits.client_sync_wait_sec`（默认兼容注入 `gemini-mac: 15`，支持显式 `0` 禁用）、`reqCtx.Done()` 早断即时终止、`OnDetach → OnComplete` 严格保序终态审计、`0600 spill_log` 落盘与 Kill Switch 双池全覆杀。
+- **`dev_bg` 增强与内联防爆**：新增 `action="wait"`（夹紧 `wait_sec` 且完成态省略重复 `BGLogs`，保留旧 Schema 客户端 `status`/`logs` 降级兼容）与互斥 `start(script)` 通道（拒收负 `timeout_sec`）；`LogsWithResult` 统一施加 `MaxInlineOutputBytes`（16 KB）字节封顶；`BGJobInfo` 入池即脱敏并摘要化为 `<=160` 字符单行 `display_cmd`。
+- **`dev_fs_edit` 批量原语与 `gateway_status` 自省**：新增 `batch_read`（10 项 / 256 KB 预算 / 策略与软链违例整批 `HARD_DENY` / 全路径审计）与 `batch_patch`（10 文件 / 40 处编辑 / 原文件与改后累计均硬限 10 MB / 规范路径去重 / 字典序 `LockRepos` / 2 阶段暂存回滚）；`gateway_status` 新增 `effective_sync_wait_sec` 与按策略代数缓存的裸名 `missing_bins`。
+- **macOS 端侧协同**：新增 `GDGMenuBarCore/BGJobMonitor.swift`，`DaemonBootstrapper` 快捷命令补齐 `--client gemini-mac`，`GatewayStore` 仅对长驻 `service` 退出触发桌面通知，`PopoverView` 展示脱敏摘要与 `服务`/`任务`（Lane B 橙色）胶囊标签。详细架构与评审记录见 `docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md`。

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GDGMenuBarCore
 import ServiceManagement
 
 enum DaemonBootstrapper {
@@ -48,7 +49,7 @@ enum DaemonBootstrapper {
     /// Command string ready to paste into Gemini for Mac -> Customize -> Connected Apps -> Local MCP.
     /// Uses the real binary synced into `~/.local/bin/gdg` (inside Gemini's default sandbox allowlist and without spaces).
     static var geminiLocalMCPCommand: String {
-        "\(localBinFile.path) proxy-stdio"
+        BGJobMonitor.geminiLocalMCPCommand(localBinPath: localBinFile.path)
     }
 
     static var stdioMCPConfigSnippet: String {

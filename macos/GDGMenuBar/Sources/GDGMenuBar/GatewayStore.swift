@@ -1,4 +1,5 @@
 import Foundation
+import GDGMenuBarCore
 import SwiftUI
 
 enum GatewayMode: String, Codable, CaseIterable, Identifiable {
@@ -89,13 +90,28 @@ struct AuditEventDTO: Codable, Identifiable {
 
 struct BGJobDTO: Codable, Identifiable {
     let job_id: String
+    let kind: String?
+    let lane: String?
+    let display_cmd: String?
     let bin: String
     let cwd: String
     let pid: Int
     let running: Bool
+    let timed_out: Bool?
     let uptime_sec: Int64
 
     var id: String { job_id }
+
+    var summary: BGJobSummary {
+        BGJobSummary(
+            jobID: job_id,
+            bin: bin,
+            displayCmd: display_cmd,
+            kind: kind,
+            lane: lane,
+            pid: pid
+        )
+    }
 }
 
 struct BGLogsDTO: Codable {
@@ -388,9 +404,14 @@ final class GatewayStore: ObservableObject {
     }
 
     private func detectBGJobExits(newRunning: [BGJobDTO]) {
-        let newIDs = Set(newRunning.map { $0.job_id })
-        for (oldID, oldJob) in previousRunningJobs where !newIDs.contains(oldID) {
-            NotificationManager.shared.notifyBGJobExited(bin: oldJob.bin, pid: oldJob.pid)
+        let prevSummaries = previousRunningJobs.mapValues { $0.summary }
+        let exitedServices = BGJobMonitor.exitedServiceJobs(
+            previous: prevSummaries,
+            currentRunning: newRunning.map { $0.summary }
+        )
+        for exited in exitedServices {
+            let label = BGJobMonitor.displayCommand(displayCmd: exited.displayCmd, bin: exited.bin)
+            NotificationManager.shared.notifyBGJobExited(bin: label, pid: exited.pid)
         }
         previousRunningJobs = Dictionary(uniqueKeysWithValues: newRunning.map { ($0.job_id, $0) })
     }

@@ -264,4 +264,75 @@ final class GDGMenuBarCoreTests: XCTestCase {
         XCTAssertEqual(grown.origin.y, 48)
         XCTAssertEqual(grown.height, 880)
     }
+
+    // MARK: - BGJobMonitor Tests (v0.8.0 P0-2 / P0-5)
+
+    func testBGJobMonitorFiltersTaskExitsFromNotifications() {
+        let prev: [String: BGJobSummary] = [
+            "bg-1": BGJobSummary(jobID: "bg-1", bin: "pnpm", displayCmd: "pnpm dev", kind: "service", lane: "A", pid: 101),
+            "bg-legacy": BGJobSummary(jobID: "bg-legacy", bin: "vite", displayCmd: nil, kind: nil, lane: nil, pid: 102),
+            "task-1": BGJobSummary(jobID: "task-1", bin: "/bin/bash", displayCmd: "shell: dotnet build", kind: "task", lane: "A", pid: 201),
+            "task-2": BGJobSummary(jobID: "task-2", bin: "/bin/bash", displayCmd: "shell: elevated", kind: "task", lane: "B", pid: 202),
+        ]
+        // Only bg-legacy stays running; bg-1 (service), task-1 (task), task-2 (task) all exited.
+        let current = [
+            BGJobSummary(jobID: "bg-legacy", bin: "vite", displayCmd: nil, kind: nil, lane: nil, pid: 102)
+        ]
+
+        let exited = BGJobMonitor.exitedServiceJobs(previous: prev, currentRunning: current)
+        XCTAssertEqual(exited.count, 1)
+        XCTAssertEqual(exited.first?.jobID, "bg-1")
+    }
+
+    func testBGJobMonitorDisplayCommandAndKindFallback() {
+        XCTAssertEqual(BGJobMonitor.normalizedKind(nil), .service)
+        XCTAssertEqual(BGJobMonitor.normalizedKind(""), .service)
+        XCTAssertEqual(BGJobMonitor.normalizedKind("service"), .service)
+        XCTAssertEqual(BGJobMonitor.normalizedKind("task"), .task)
+        XCTAssertEqual(BGJobMonitor.normalizedKind("TASK"), .task)
+
+        XCTAssertEqual(
+            BGJobMonitor.displayCommand(displayCmd: "shell: dotnet test", bin: "/bin/bash"),
+            "shell: dotnet test"
+        )
+        XCTAssertEqual(
+            BGJobMonitor.displayCommand(displayCmd: "   ", bin: "pnpm"),
+            "pnpm"
+        )
+        XCTAssertEqual(
+            BGJobMonitor.displayCommand(displayCmd: nil, bin: "go"),
+            "go"
+        )
+    }
+
+    func testGeminiLocalMCPCommandIncludesClientTag() {
+        let cmd = BGJobMonitor.geminiLocalMCPCommand(localBinPath: "/Users/test/.local/bin/gdg")
+        XCTAssertEqual(cmd, "/Users/test/.local/bin/gdg proxy-stdio --client gemini-mac")
+    }
+
+    func testBGJobKindBackwardCompatibleDecoding() throws {
+        struct WireBGJob: Decodable {
+            let job_id: String
+            let kind: String?
+            let lane: String?
+            let display_cmd: String?
+            let bin: String
+            let pid: Int
+            let running: Bool
+            let timed_out: Bool?
+        }
+
+        let legacyJSON = #"{"job_id":"bg-old","bin":"pnpm","pid":123,"running":true}"#.data(using: .utf8)!
+        let legacy = try JSONDecoder().decode(WireBGJob.self, from: legacyJSON)
+        XCTAssertEqual(BGJobMonitor.normalizedKind(legacy.kind), .service)
+        XCTAssertEqual(BGJobMonitor.displayCommand(displayCmd: legacy.display_cmd, bin: legacy.bin), "pnpm")
+        XCTAssertNil(legacy.timed_out)
+
+        let v080JSON = #"{"job_id":"task-1","kind":"task","lane":"B","display_cmd":"shell: python3 run.py","bin":"/bin/bash","pid":456,"running":true,"timed_out":false}"#.data(using: .utf8)!
+        let v080 = try JSONDecoder().decode(WireBGJob.self, from: v080JSON)
+        XCTAssertEqual(BGJobMonitor.normalizedKind(v080.kind), .task)
+        XCTAssertEqual(v080.lane, "B")
+        XCTAssertEqual(BGJobMonitor.displayCommand(displayCmd: v080.display_cmd, bin: v080.bin), "shell: python3 run.py")
+        XCTAssertEqual(v080.timed_out, false)
+    }
 }

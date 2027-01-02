@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +24,9 @@ import (
 const maxCaptureBytes = 4 * 1024 * 1024 // 4 MB per stream hard memory cap (prevents OOM)
 
 // cappedBuffer caps in-memory capture per stream so runaway child output cannot OOM the daemon.
+// It is safe for concurrent writes from child stdout/stderr pipes and snapshot reads during soft-wait/detach.
 type cappedBuffer struct {
+	mu       sync.Mutex
 	buf      bytes.Buffer
 	maxBytes int
 	dropped  int64
@@ -34,6 +37,8 @@ func newCappedBuffer(maxBytes int) *cappedBuffer {
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	rem := c.maxBytes - c.buf.Len()
 	if rem > 0 {
 		if len(p) <= rem {
@@ -49,10 +54,18 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func (c *cappedBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.dropped > 0 {
 		return c.buf.String() + fmt.Sprintf("\n... [capture capped at %d bytes; %d additional bytes dropped] ...\n", c.maxBytes, c.dropped)
 	}
 	return c.buf.String()
+}
+
+func (c *cappedBuffer) Dropped() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dropped
 }
 
 type ExecResult struct {
@@ -96,6 +109,50 @@ func (r *Runner) Close() {
 	r.stopOnce.Do(func() {
 		close(r.stopCh)
 	})
+}
+
+// LogsDir returns the spill-log directory used by this runner.
+func (r *Runner) LogsDir() string {
+	return r.logsDir
+}
+
+// LockRepos acquires per-repository write mutexes for all unique repositories referenced by
+// paths in strict lexicographical order (preventing AB-BA deadlocks across concurrent clients).
+func (r *Runner) LockRepos(paths []string) func() {
+	if len(paths) == 0 {
+		return func() {}
+	}
+	seen := make(map[string]struct{}, len(paths))
+	keys := make([]string, 0, len(paths))
+	for _, p := range paths {
+		k := resolveRepoLockKey(p)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+
+	locks := make([]*sync.Mutex, 0, len(keys))
+	r.repoLocksMu.Lock()
+	for _, k := range keys {
+		mu, ok := r.repoLocks[k]
+		if !ok {
+			mu = &sync.Mutex{}
+			r.repoLocks[k] = mu
+		}
+		locks = append(locks, mu)
+	}
+	r.repoLocksMu.Unlock()
+
+	for _, mu := range locks {
+		mu.Lock()
+	}
+	return func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Unlock()
+		}
+	}
 }
 
 // LockRepo acquires a per-repository write mutex resolved to the nearest .git root
@@ -250,7 +307,7 @@ func (r *Runner) run(ctx context.Context, bin string, args []string, cwd string,
 	outText, outTrunc := truncateHeadTail(rawOut, p.Limits.MaxInlineOutputBytes, p.Limits.HeadBytes, p.Limits.TailBytes)
 	errText, errTrunc := truncateHeadTail(rawErr, p.Limits.MaxInlineOutputBytes, p.Limits.HeadBytes, p.Limits.TailBytes)
 
-	truncated := outTrunc || errTrunc || stdoutBuf.dropped > 0 || stderrBuf.dropped > 0
+	truncated := outTrunc || errTrunc || stdoutBuf.Dropped() > 0 || stderrBuf.Dropped() > 0
 	var spillPath string
 	if truncated {
 		spillPath = r.writeSpillLog(traceID, rawOut, rawErr)
@@ -364,6 +421,54 @@ func resolveExecutable(bin, cwd string, env []string) string {
 	return bin
 }
 
+func isExecutableInPATH(bin string, env []string) bool {
+	if bin == "" {
+		return false
+	}
+	if strings.ContainsRune(bin, os.PathSeparator) {
+		info, err := os.Stat(bin)
+		return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+	}
+	var pathVal string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			pathVal = kv[len("PATH="):]
+			break
+		}
+	}
+	for _, dir := range filepath.SplitList(pathVal) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, bin)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// FindMissingAllowlistedBins returns sorted bare binary names from policy.Binaries.AutoAllow
+// that cannot be located as executables in the synthesized child PATH (extra_paths + PATH).
+// It never exposes host directory paths or environment variables.
+func FindMissingAllowlistedBins(p *config.Policy) []string {
+	if p == nil || len(p.Binaries.AutoAllow) == 0 {
+		return nil
+	}
+	env := buildEnv(p)
+	var missing []string
+	for bin := range p.Binaries.AutoAllow {
+		if strings.ContainsRune(bin, os.PathSeparator) || strings.TrimSpace(bin) == "" {
+			continue
+		}
+		if !isExecutableInPATH(bin, env) {
+			missing = append(missing, bin)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
 func truncateHeadTail(s string, maxBytes, headBytes, tailBytes int) (string, bool) {
 	if len(s) <= maxBytes {
 		return s, false
@@ -406,7 +511,14 @@ func trimUTF8Suffix(s string, maxBytes int) string {
 }
 
 func (r *Runner) writeSpillLog(traceID, stdout, stderr string) string {
-	path := filepath.Join(r.logsDir, traceID+".log")
+	return writeSpillLogToDir(r.logsDir, traceID, stdout, stderr)
+}
+
+func writeSpillLogToDir(logsDir, traceID, stdout, stderr string) string {
+	if logsDir == "" || traceID == "" {
+		return ""
+	}
+	path := filepath.Join(logsDir, traceID+".log")
 	content := "=== STDOUT ===\n" + stdout + "\n=== STDERR ===\n" + stderr + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return ""

@@ -11,7 +11,7 @@
 
 ## 核心特性
 
-- **双通道 MCP 策略网关**：8 个正交工具按通道清晰拆分——Lane A（`destructiveHint: false`）实现常规研发零弹窗流转，Lane B（`destructiveHint: true`）触发 Gemini for Mac 原生人工审批卡片。
+- **双通道 MCP 策略网关与单回合步数降耗（`v0.8.0`）**：8 个正交工具按通道清晰拆分——Lane A（`destructiveHint: false`）实现常规研发零弹窗流转，Lane B（`destructiveHint: true`）触发 Gemini for Mac 原生人工审批卡片；内置 Managed-From-Birth 统一托管与 `client_sync_wait_sec` 软等待自动转后台（默认面向 `gemini-mac` 开启 `15s` 软等待，彻底规避 20s `StdioMCPClient` 硬超时与非幂等重跑）、`dev_bg(wait/script)`、`dev_fs_edit(batch_read/batch_patch)` 批量原子原语与 `gateway_status` 环境自省。
 - **确定性代码级安全内核**：
   - 读/搜工具（`cat`、`ls`、`head`、`tail`、`wc`、`find`、`grep`、`rg`、`fd`）强制启用 `workspace_paths_only` 工作区围栏，并为 `grep`/`rg` 提供搜索模式位感知。
   - `dev_shell_safe` 在 `AUTO_DEV` 模式下采用严格 Bash AST 节点白名单（`mvdan.cc/sh/v3`），在 `TURBO` 模式下切为内核硬拒绝 AST + Git 远端审批守护；`elevated_exec` 强制执行内核硬拒绝 AST 校验（拦截 `sudo`、`rm -rf -- /`、短参粘连路径与敏感变量赋值）。
@@ -56,7 +56,7 @@ make install
 正式签名发布（Apple Developer ID + Hardened Runtime + Timestamp）：
 
 ```bash
-GDG_VERSION=0.7.1 GDG_BUILD=4 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
+GDG_VERSION=0.8.0 GDG_BUILD=5 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" bash scripts/build-dmg.sh
 ```
 
 ### 方式四：无 UI 纯 CLI LaunchAgent 模式
@@ -89,7 +89,7 @@ gdg --init-config
      ```text
      /Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac
      ```
-   - **快捷方式**：也可直接点击菜单栏引导条的 **复制启动命令**（或设置齿轮菜单 → **复制 Gemini 本地 MCP 命令**），获得 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio`（同样可用，审计来源默认为 `stdio`）。
+   - **快捷方式**：也可直接点击菜单栏引导条的 **复制启动命令**（或设置齿轮菜单 → **复制 Gemini 本地 MCP 命令**），同样获得 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac`（已自带 `gemini-mac` 客户端来源标记与 15s 软等待自动转后台适配）。
    - > **路径要求**：必须填写 `/Users/<你的用户名>/.local/bin/gdg` 完整绝对路径——**不要使用 `~` 缩写**，也**不要指向含空格的 `/Applications/Gemini Dev Gateway.app/...`**。`~/.local` 位于 Gemini for Mac 默认 Seatbelt 沙盒白名单内。
 2. **在 Gemini for Mac 中添加「本地 MCP」**：
    打开 **Gemini for Mac** → 左侧边栏 **自定义 > 关联应用**（或按 `⌘,` 打开 **设置 > 关联的应用**）→ 点击 **添加自定义应用** → 切换到 **本地 MCP** 标签页，按如下填写：
@@ -147,10 +147,10 @@ gdg --init-config
 | **只读（`READ_ONLY`）** | `⌘3` | 锁定全部写入、后台任务启动与 Lane B 高危执行通道，仅保留只读查询；Kill Switch 一键切换至此模式。 |
 | **极速（`TURBO`）** | `⌘4` | 工作区内任意脚本与命令（含 `python3 - << 'EOF'` heredoc、循环、变量与工作区相对路径脚本如 `.venv/bin/python`）经 Lane A 零弹窗放行；**仍强制执行**工作区边界、内核硬拒绝红线（`sudo`、`rm -rf /`、工作区外 `rm`、`hard_deny_paths`）以及 Git 远端/改写历史审批（`push`/`reset`/`rebase`/`clean`/`tag`/`cherry-pick` 仍走 `elevated_git_remote`）。菜单栏图标叠加右下角闪电角标，并支持可选 `30m` / `1h` / `2h` 定时自动恢复回自动模式。 |
 
-> **新版本升级与极速模式生效步骤（Gemini for Mac）**：
-> 1. 通过应用内 **检查更新 → 重启并更新** 或 `install.sh` 升级至 `v0.7.0+` 并重启 **Gemini Dev Gateway.app**（自动收敛守护进程并同步 `~/.local/bin/gdg`）。
-> 2. 在菜单栏点击 **极速**（或按 `⌘4`）开启极速模式（菜单栏图标右下角出现闪电角标）。
-> 3. 在 Gemini for Mac 的 **自定义 > 关联应用** 中删除旧的 GDG 关联并重新添加一次（使用 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac`），然后**新建一个对话**，即可刷新本地缓存的 MCP 工具描述，使模型优先将 `python3 - << 'EOF'` 等脚本路由至零弹窗的 `dev_shell_safe`，而非直接跳转 `elevated_exec`。
+> **新版本升级与极速/长命令无超时模式生效步骤（Gemini for Mac）**：
+> 1. 通过应用内 **检查更新 → 重启并更新** 或 `install.sh` 升级并重启 **Gemini Dev Gateway.app**（自动收敛守护进程并同步 `~/.local/bin/gdg`）。
+> 2. 默认已为 `gemini-mac` 客户端开启 `client_sync_wait_sec: 15` 软等待自动转后台（规避 Gemini for Mac `StdioMCPClient` 20s 硬超时与非幂等重跑风险，并支持 `dev_bg(action="wait" | "start" script)`、`dev_fs_edit(op="batch_read" | "batch_patch")` 与 `gateway_status` 缺失工具探测）；如需在菜单栏开启极速模式可点击 **极速**（或按 `⌘4`）。
+> 3. 在 Gemini for Mac 的 **自定义 > 关联应用** 中删除旧的 GDG 关联并重新添加一次（使用 `/Users/<你的用户名>/.local/bin/gdg proxy-stdio --client gemini-mac`），然后**新建一个对话**，即可刷新本地缓存的 MCP 工具 Schema 与描述。
 
 ## 安全模型与信任边界
 
@@ -173,7 +173,7 @@ make swift
 swift scripts/generate-icon.swift macos/GDGMenuBar/Resources
 ```
 
-更多技术文档请参阅 [架构设计文档](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md)、[v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md)、[v0.5.0 上线复盘与深度治理方案](docs/V050_REMEDIATION_PLAN.md) 与 [v0.6.0 产品体验评审与架构演进 RFC](docs/RFC_V060_EVOLUTION.md)。
+更多技术文档请参阅 [架构设计文档](DESIGN.md)（[English](docs/DESIGN.en.md)）、[安全与工程审查整改清单](docs/REMEDIATION_PLAN.md)、[v0.4.0 UI/UX 深度优化方案](docs/UI_OPTIMIZATION_PLAN.md)、[v0.5.0 上线复盘与深度治理方案](docs/V050_REMEDIATION_PLAN.md)、[v0.6.0 产品体验评审与架构演进 RFC](docs/RFC_V060_EVOLUTION.md) 与 [v0.8.0 单回合步数降耗与软等待转后台 RFC](docs/RFC_V080_STEP_BUDGET_AND_ASYNC_HANDOFF.md)。
 
 ## 社区与治理
 

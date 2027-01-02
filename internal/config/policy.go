@@ -65,17 +65,32 @@ type GitConfig struct {
 }
 
 type LimitsConfig struct {
-	MaxInlineOutputBytes int `yaml:"max_inline_output_bytes"`
-	HeadBytes            int `yaml:"head_bytes"`
-	TailBytes            int `yaml:"tail_bytes"`
-	DefaultTimeoutSec    int `yaml:"default_timeout_sec"`
-	MaxTimeoutSec        int `yaml:"max_timeout_sec"`
-	MaxBGJobs            int `yaml:"max_bg_jobs"`
-	MaxBGLogBytes        int `yaml:"max_bg_log_bytes"`
-	BGIdleTTLMin         int `yaml:"bg_idle_ttl_min"`
-	AuditMaxSizeMB       int `yaml:"audit_max_size_mb"`
-	AuditMaxBackups      int `yaml:"audit_max_backups"`
-	SpillLogTTLHours     int `yaml:"spill_log_ttl_hours"`
+	MaxInlineOutputBytes int            `yaml:"max_inline_output_bytes"`
+	HeadBytes            int            `yaml:"head_bytes"`
+	TailBytes            int            `yaml:"tail_bytes"`
+	DefaultTimeoutSec    int            `yaml:"default_timeout_sec"`
+	MaxTimeoutSec        int            `yaml:"max_timeout_sec"`
+	SyncWaitSec          int            `yaml:"sync_wait_sec"`
+	ClientSyncWaitSec    map[string]int `yaml:"client_sync_wait_sec"`
+	MaxBGJobs            int            `yaml:"max_bg_jobs"`
+	MaxDetachedTasks     int            `yaml:"max_detached_tasks"`
+	MaxBGLogBytes        int            `yaml:"max_bg_log_bytes"`
+	BGIdleTTLMin         int            `yaml:"bg_idle_ttl_min"`
+	AuditMaxSizeMB       int            `yaml:"audit_max_size_mb"`
+	AuditMaxBackups      int            `yaml:"audit_max_backups"`
+	SpillLogTTLHours     int            `yaml:"spill_log_ttl_hours"`
+}
+
+// EffectiveSyncWaitSec returns the configured soft-wait duration in seconds before a
+// foreground command automatically detaches into a managed background task for the given client.
+// An explicit 0 entry in ClientSyncWaitSec disables auto-detach for that client.
+func (l LimitsConfig) EffectiveSyncWaitSec(client string) int {
+	if client != "" && l.ClientSyncWaitSec != nil {
+		if v, ok := l.ClientSyncWaitSec[client]; ok {
+			return v
+		}
+	}
+	return l.SyncWaitSec
 }
 
 // ExpandHome expands a leading ~ or ~/ using the current user's home directory.
@@ -161,6 +176,14 @@ func applyDefaults(p *Policy) {
 	if p.Limits.MaxBGJobs <= 0 {
 		p.Limits.MaxBGJobs = 5
 	}
+	if p.Limits.MaxDetachedTasks == 0 {
+		p.Limits.MaxDetachedTasks = 8
+	}
+	if p.Limits.ClientSyncWaitSec == nil {
+		p.Limits.ClientSyncWaitSec = map[string]int{"gemini-mac": 15}
+	} else if _, exists := p.Limits.ClientSyncWaitSec["gemini-mac"]; !exists {
+		p.Limits.ClientSyncWaitSec["gemini-mac"] = 15
+	}
 	if p.Limits.MaxBGLogBytes <= 0 {
 		p.Limits.MaxBGLogBytes = 1048576
 	}
@@ -217,6 +240,17 @@ func validate(p *Policy) error {
 	}
 	if p.Limits.HeadBytes+p.Limits.TailBytes > p.Limits.MaxInlineOutputBytes {
 		p.Limits.MaxInlineOutputBytes = p.Limits.HeadBytes + p.Limits.TailBytes
+	}
+	if p.Limits.SyncWaitSec < 0 || p.Limits.SyncWaitSec > p.Limits.MaxTimeoutSec {
+		return fmt.Errorf("invalid limits.sync_wait_sec %d (must be between 0 and max_timeout_sec=%d)", p.Limits.SyncWaitSec, p.Limits.MaxTimeoutSec)
+	}
+	if p.Limits.MaxDetachedTasks < 0 || p.Limits.MaxDetachedTasks > 64 {
+		return fmt.Errorf("invalid limits.max_detached_tasks %d (must be between 0 and 64)", p.Limits.MaxDetachedTasks)
+	}
+	for client, sec := range p.Limits.ClientSyncWaitSec {
+		if sec < 0 || sec > p.Limits.MaxTimeoutSec {
+			return fmt.Errorf("invalid limits.client_sync_wait_sec[%q] = %d (must be between 0 and max_timeout_sec=%d)", client, sec, p.Limits.MaxTimeoutSec)
+		}
 	}
 	// Fail-Closed validation on binary rules: must declare allow_all_subcommands or non-empty subcommands/allowed_scripts.
 	for bin, rule := range p.Binaries.AutoAllow {

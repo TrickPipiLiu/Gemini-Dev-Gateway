@@ -83,6 +83,7 @@ func main() {
 	defer run.Close()
 
 	bgMgr := runner.NewBGManager(store)
+	bgMgr.SetLogsDir(run.LogsDir())
 	defer bgMgr.ShutdownAll()
 
 	eval := policy.NewEvaluator(store)

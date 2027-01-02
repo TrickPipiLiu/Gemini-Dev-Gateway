@@ -127,7 +127,11 @@ limits:
   tail_bytes: 12288
   default_timeout_sec: 120
   max_timeout_sec: 600
+  sync_wait_sec: 0 # Global default (0 = stay synchronous up to timeout_sec)
+  client_sync_wait_sec:
+    gemini-mac: 15 # Auto-detach before Gemini for Mac's 20s StdioMCPClient hard timeout (set 0 to disable)
   max_bg_jobs: 5
+  max_detached_tasks: 8
   max_bg_log_bytes: 1048576
   bg_idle_ttl_min: 120
   audit_max_size_mb: 20

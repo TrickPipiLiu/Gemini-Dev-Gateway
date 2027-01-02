@@ -31,6 +31,8 @@ struct L10n {
     var appTitle: String { lang == .zh ? "Gemini 开发网关" : "Gemini Dev Gateway" }
     var offline: String { lang == .zh ? "已离线" : "Offline" }
     var backgroundJobs: String { lang == .zh ? "后台任务" : "Background Jobs" }
+    var jobKindService: String { lang == .zh ? "服务" : "Service" }
+    var jobKindTask: String { lang == .zh ? "任务" : "Task" }
     var stop: String { lang == .zh ? "停止" : "Stop" }
     var killSwitchIdle: String { lang == .zh ? "停止全部任务并锁定只读" : "Stop All Jobs & Lock (Read-Only)" }
     var killSwitchArmed: String { lang == .zh ? "再次点击确认停止并锁定" : "Click again to confirm Stop & Lock" }
